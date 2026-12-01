@@ -685,9 +685,11 @@ export default function activate(orca: OrcaWorkerApi): void {
     ])
     const selfId = selfOf(teamId, await list())
     const messages = ((raw.messages as Raw[]) ?? []).map((m) => toMessage(m, selfId)).reverse()
-    const hasMore = Boolean(raw.has_more)
-    if (!before) await keepHistory(teamId, channel, { messages: fitPage(messages), hasMore })
-    return { messages: fitPage(messages), hasMore, users: await missingUsers(teamId, key, messages), ...(lastRead !== undefined ? { lastRead } : {}) }
+    const fit = fitPage(messages)
+    // Old messages left out to fit: "Load older" must still reach them.
+    const hasMore = Boolean(raw.has_more) || fit.length < messages.length
+    if (!before) await keepHistory(teamId, channel, { messages: fit, hasMore })
+    return { messages: fit, hasMore, users: await missingUsers(teamId, key, messages), ...(lastRead !== undefined ? { lastRead } : {}) }
   })
 
   // ---------- members and profile pictures ----------
@@ -776,7 +778,9 @@ export default function activate(orca: OrcaWorkerApi): void {
     const raw = await paged(key, 'conversations.replies', 'messages', { channel, ts, limit: 200 }, 5)
     const selfId = selfOf(teamId, await list())
     const messages = raw.map((m) => toMessage(m, selfId))
-    return { messages: fitPage(messages, true), hasMore: false, users: await missingUsers(teamId, key, messages) }
+    const fit = fitPage(messages, true)
+    // `hasMore` on a thread: earlier replies were left out to fit (the panel says to open Slack).
+    return { messages: fit, hasMore: fit.length < messages.length, users: await missingUsers(teamId, key, messages) }
   })
 
   orca.panels.handle('message.send', async ({ teamId, channel, text, threadTs, broadcast }) => {

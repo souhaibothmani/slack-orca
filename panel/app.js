@@ -456,6 +456,7 @@ async function openConv(channel) {
     S.conv.fetched = false
     S.conv.newFrom = null
     S.conv.newAbove = false
+    S.conv.lastRead = null
   }
   S.thread = null
   S.scroll = 'bottom'
@@ -518,6 +519,7 @@ const refreshConv = single(async (quiet = false) => {
   addUsers(teamId, answer.users)
   if (first) {
     conv.fetched = true
+    conv.lastRead = answer.lastRead ?? null
     conv.newFrom = firstUnread(answer.messages, answer.lastRead ?? null, ctx().selfId)
     // The mark is older than this whole page: more new messages wait above it.
     const oldest = answer.messages[0]
@@ -544,6 +546,12 @@ async function loadOlder() {
   addUsers(teamId, answer.users)
   conv.messages = prependOlder(conv.messages, answer.messages)
   conv.hasMore = answer.hasMore
+  // Older messages may hold the real first unread one: place the line again.
+  if (conv.lastRead) {
+    conv.newFrom = firstUnread(conv.messages, conv.lastRead, ctx().selfId)
+    const oldest = conv.messages[0]
+    conv.newAbove = Boolean(conv.newFrom && conv.hasMore && oldest && cmpTs(oldest.ts, conv.lastRead) > 0)
+  }
   S.scroll = 'older'
   render()
 }
@@ -565,6 +573,7 @@ const refreshThread = single(async (quiet = false) => {
   if (!answer || S.thread !== thread) return
   addUsers(teamId, answer.users)
   thread.messages = answer.messages
+  thread.hasMore = answer.hasMore
   thread.loaded = true
   render()
   markThreadRead(thread)
@@ -1709,6 +1718,7 @@ function threadScreen() {
   else {
     const [parent, ...replies] = thread.messages
     if (parent) body.push(message(parent, null, { inThread: true }))
+    if (thread.hasMore) body.push(h('div', { class: 'start' }, 'Earlier replies are left out here: open the thread in Slack for all of them.'))
     body.push(h('div', { class: 'divider' }, h('span', {}, replies.length ? `${replies.length} ${replies.length === 1 ? 'reply' : 'replies'}` : 'No replies yet')))
     let prev = null
     for (const m of replies) {
