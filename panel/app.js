@@ -14,6 +14,7 @@ import {
   encode,
   indexTeam,
   isSystem,
+  matches,
   mentionAt,
   mergeLatest,
   parse,
@@ -160,7 +161,13 @@ const S = {
   /** Thumbnail url -> data: URL, 'loading' or 'error'. */
   thumbs: new Map(),
   /** Favourite conversations per workspace: teamId -> [channel ids], in the plugin's storage. */
-  favorites: {}
+  favorites: {},
+  /** Profile pictures: "teamId:userId" -> data: URL, from the worker's cache. */
+  avatars: new Map(),
+  /** The members screen: { key, ids, more, loaded }; the full-screen image: { full, thumb, name, url }. */
+  members: null,
+  memberQuery: '',
+  lightbox: null
 }
 
 const FAV_KEY = 'favorites'
@@ -424,13 +431,28 @@ const convKey = (channel) => `${S.nav.team}:${channel}`
 
 async function openConv(channel) {
   const key = convKey(channel)
-  if (S.conv?.key !== key) S.conv = { key, channel, messages: [], hasMore: false, loaded: false }
+  const fresh = S.conv?.key !== key
+  if (fresh) S.conv = { key, channel, messages: [], hasMore: false, loaded: false }
   // Opening it again reads it again (an earlier mark may not have reached Slack).
   else S.conv.marked = null
   S.thread = null
   S.scroll = 'bottom'
   go({ screen: 'conv', team: S.nav.team, channel })
+  if (fresh) void showCached(S.conv)
   await refreshConv()
+}
+
+/** Last time's copy of a chat, shown while Slack answers; never marked read from it. */
+async function showCached(conv) {
+  const [teamId, channel] = conv.key.split(':')
+  const page = await request('history.load', { teamId, channel, cached: true }).catch(() => null)
+  if (!page || S.conv !== conv || conv.loaded) return
+  conv.messages = page.messages
+  conv.hasMore = page.hasMore
+  conv.loaded = true
+  conv.cached = true
+  S.scroll = 'bottom'
+  render()
 }
 
 /** The newest page; also the poll. Quiet: a failed poll does not cover the screen with errors. */
@@ -833,7 +855,35 @@ function hue(id) {
   return n
 }
 
+/** People whose picture was asked for, per workspace, so each is asked once. */
+const avatarAsked = new Set()
+let avatarQueue = []
+
+function wantAvatar(teamId, id) {
+  const key = `${teamId}:${id}`
+  if (avatarAsked.has(key)) return
+  avatarAsked.add(key)
+  avatarQueue.push(id)
+  if (avatarQueue.length === 1) setTimeout(flushAvatars, 0)
+}
+
+async function flushAvatars() {
+  const teamId = S.nav.team
+  const ids = avatarQueue
+  avatarQueue = []
+  for (let i = 0; i < ids.length; i += 40) {
+    const answer = await request('avatars.get', { teamId, ids: ids.slice(i, i + 40) }, { timeoutMs: 60_000 }).catch(() => null)
+    if (!answer) continue
+    for (const [id, data] of Object.entries(answer.avatars)) S.avatars.set(`${teamId}:${id}`, data)
+    render()
+  }
+}
+
 function avatar(id, name, small = false) {
+  const person = typeof id === 'string' && /^[UW][A-Z0-9]+$/.test(id)
+  const picture = person ? S.avatars.get(`${S.nav.team}:${id}`) : null
+  if (person && !picture && S.nav.team) wantAvatar(S.nav.team, id)
+  if (picture) return h('img', { class: `avatar${small ? ' small' : ''}`, src: picture, alt: '', 'aria-hidden': 'true' })
   return h('span', { class: `avatar${small ? ' small' : ''}`, style: `--h:${hue(id)}`, 'aria-hidden': 'true' }, initials(name))
 }
 
@@ -942,8 +992,37 @@ function thumb(f) {
   const ratio = f.width && f.height ? `${f.width} / ${f.height}` : '4 / 3'
   return h(
     'button',
-    { class: 'thumb', title: f.name, style: `width:${width}px;aspect-ratio:${ratio}`, onclick: () => open(f.url) },
+    { class: 'thumb', title: f.name, style: `width:${width}px;aspect-ratio:${ratio}`, onclick: () => openLightbox(f) },
     data && data !== 'loading' && data !== 'error' ? h('img', { src: data, alt: f.name }) : h('span', { class: 'thumb-name' }, data === 'error' ? f.name : '')
+  )
+}
+
+function openLightbox(f) {
+  S.lightbox = { full: f.full ?? f.thumb, thumb: f.thumb, name: f.name, url: f.url }
+  if (S.lightbox.full) loadThumb(S.lightbox.full)
+  render()
+}
+
+/** The image over the whole panel, as in Slack: Esc, ✕ or a click outside closes it. */
+function lightbox() {
+  const box = S.lightbox
+  if (!box) return null
+  const full = S.thumbs.get(box.full)
+  const small = S.thumbs.get(box.thumb)
+  const ready = (v) => v && v !== 'loading' && v !== 'error'
+  const src = ready(full) ? full : ready(small) ? small : null
+  const close = () => ((S.lightbox = null), render())
+  return h(
+    'div',
+    { class: 'lightbox', role: 'dialog', 'aria-label': box.name, onclick: close },
+    h(
+      'div',
+      { class: 'lightbox-bar', onclick: (e) => e.stopPropagation() },
+      h('span', { class: 'lightbox-name' }, box.name),
+      box.url ? iconButton('external', 'Apri in Slack', () => open(box.url)) : null,
+      iconButton('x', 'Chiudi', close)
+    ),
+    src ? h('img', { class: 'lightbox-img', src, alt: box.name, onclick: (e) => e.stopPropagation() }) : h('div', { class: 'lightbox-wait' }, full === 'error' ? 'Immagine non disponibile.' : 'Caricamento…')
   )
 }
 
@@ -1422,6 +1501,75 @@ function homeFoot() {
   return [h('span', { class: `grow${a?.error ? ' bad' : ''}`, title: text }, text)]
 }
 
+async function openMembers() {
+  const channel = S.nav.channel
+  const key = convKey(channel)
+  if (S.members?.key !== key) S.members = { key, ids: [], more: false, loaded: false }
+  S.memberQuery = ''
+  go({ screen: 'members', team: S.nav.team, channel })
+  const members = S.members
+  const answer = await run(() => request('conv.members', { teamId: S.nav.team, channel }, { timeoutMs: 60_000 }))
+  if (!answer || S.members !== members) return
+  addUsers(S.nav.team, answer.users)
+  members.ids = answer.ids
+  members.more = answer.more
+  members.loaded = true
+  render()
+}
+
+function membersScreen() {
+  const c = convOf(S.nav.channel)
+  const ctxNow = ctx()
+  const where = c ? (c.kind === 'channel' || c.kind === 'private' ? '#' + c.name : convTitle(ctxNow, c)) : ''
+  const m = S.members
+  const people = (m?.ids ?? [])
+    .map((id) => ctxNow.users.get(id) ?? { id, label: id, realName: '', title: '', handle: id, bot: false, deleted: false })
+    .filter((u) => !u.deleted)
+    .filter((u) => !S.memberQuery.trim() || matches(`${u.label} ${u.realName} ${u.handle} ${u.title ?? ''}`, S.memberQuery))
+    .sort((a, b) => (a.id === ctxNow.selfId ? -1 : b.id === ctxNow.selfId ? 1 : a.label.localeCompare(b.label)))
+  const head = [
+    h('button', { class: 'back', 'aria-label': 'Indietro', onclick: () => go({ screen: 'conv', team: S.nav.team, channel: S.nav.channel }) }, icon('back')),
+    h('span', { class: 'title' }, 'Membri', h('span', { class: 'sub' }, `${where}${m?.loaded ? ` · ${m.ids.length}${m.more ? '+' : ''}` : ''}`))
+  ]
+  const body = [
+    h(
+      'label',
+      { class: 'filter' },
+      icon('search'),
+      h('input', {
+        key: 'member-filter',
+        keep: true,
+        value: S.memberQuery,
+        placeholder: 'Cerca fra i membri',
+        'aria-label': 'Cerca fra i membri',
+        oninput: (e) => ((S.memberQuery = e.target.value), render())
+      })
+    )
+  ]
+  if (!m?.loaded) body.push(h('div', { class: 'skeleton' }), h('div', { class: 'skeleton' }))
+  else {
+    body.push(
+      people.map((u) =>
+        h(
+          'button',
+          { class: 'member', key: `mem-${u.id}`, title: u.id === ctxNow.selfId ? 'Note per te' : `Scrivi a ${u.label}`, onclick: () => openDm(u.id) },
+          avatar(u.id, u.label),
+          h(
+            'span',
+            { class: 'member-text' },
+            h('span', { class: 'member-name' }, u.label, u.id === ctxNow.selfId ? h('span', { class: 'muted' }, ' (tu)') : null),
+            u.title || (u.realName && u.realName !== u.label) ? h('span', { class: 'muted' }, u.title || u.realName) : null
+          ),
+          u.bot ? h('span', { class: 'tag' }, 'app') : null
+        )
+      )
+    )
+    if (!people.length) body.push(h('div', { class: 'empty' }, 'Nessun membro trovato.'))
+    if (m.more) body.push(h('div', { class: 'empty' }, 'Il canale ha più di 1.000 membri: qui ci sono i primi 1.000.'))
+  }
+  return page(head, body)
+}
+
 function convScreen() {
   const c = convOf(S.nav.channel)
   const title = c ? convTitle(ctx(), c) : 'Conversazione'
@@ -1432,6 +1580,7 @@ function convScreen() {
     h('span', { class: 'title' }, title),
     h('div', { class: 'spacer' }),
     iconButton('refresh', 'Aggiorna', () => refreshConv(), { disabled: busy(), spin: busy() }),
+    c && c.kind !== 'dm' ? iconButton('users', 'Membri', openMembers) : null,
     iconButton('external', 'Apri in Slack', () => open(archiveUrl(ws()?.url, S.nav.channel)))
   ]
   const body = []
@@ -1493,6 +1642,7 @@ function screen() {
   if (S.nav.screen === 'add' || !S.workspaces.length) return connectScreen()
   if (S.nav.screen === 'conv' && S.nav.channel) return convScreen()
   if (S.nav.screen === 'thread' && S.thread) return threadScreen()
+  if (S.nav.screen === 'members' && S.nav.channel) return membersScreen()
   return homeScreen()
 }
 
@@ -1520,6 +1670,8 @@ function render() {
     fresh.replaceWith(old)
   }
   root.replaceChildren(next)
+  const box = lightbox()
+  if (box) root.append(box)
   for (const el of root.querySelectorAll('textarea')) autoGrow(el)
   const body = root.querySelector('[data-k="body"]')
   if (body) {
@@ -1543,6 +1695,14 @@ function render() {
     }
   }
 }
+
+// Esc closes the full-screen image.
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && S.lightbox) {
+    S.lightbox = null
+    render()
+  }
+})
 
 // A click anywhere else closes the workspace menu, the profile card and the emoji picker.
 document.addEventListener('click', () => {
@@ -1581,6 +1741,13 @@ orca.plugin.on('activity.changed', ({ activity, totals }) => {
   if (S.nav.screen === 'conv' && S.conv?.loaded && activity.teamId === S.nav.team && activity.convs.some((x) => x.channel === S.nav.channel)) {
     void refreshConv(true)
   }
+  render()
+})
+
+// A fresher channel and people list than the cached one the panel got first.
+orca.plugin.on('team.changed', ({ team }) => {
+  if (!S.workspaces?.some((w) => w.teamId === team.teamId)) return
+  S.teams.set(team.teamId, team)
   render()
 })
 

@@ -38,6 +38,12 @@ export const ACTIVITY_MS = 20_000
 const FILE_HOST = /^https:\/\/files\.slack\.com\//
 /** The answer to the panel is capped at 1 MiB: base64 makes 700 KiB about 950 KB. */
 const THUMB_MAX = 700 * 1024
+/** Profile pictures are public files on Slack's CDN (or Gravatar): fetched without the token. */
+const AVATAR_HOST = /^https:\/\/(avatars\.slack-edge\.com|a\.slack-edge\.com|ca\.slack-edge\.com|secure\.gravatar\.com)\//
+const AVATAR_MAX = 60 * 1024
+const AVATARS_KEPT = 400
+/** The newest page of this many recent chats is kept, so a chat opens at once. */
+const HISTORY_KEPT = 12
 const UPLOAD_MAX = 20 * 1024 * 1024
 const CHUNK_MAX = 700_000
 
@@ -129,6 +135,7 @@ export function toUser(raw: Raw): SlackUser {
     label: String(profile.display_name || realName || handle),
     realName,
     title: String(profile.title ?? ''),
+    avatar: typeof profile.image_72 === 'string' && AVATAR_HOST.test(profile.image_72) ? profile.image_72 : typeof profile.image_48 === 'string' && AVATAR_HOST.test(profile.image_48) ? profile.image_48 : null,
     bot: Boolean(raw.is_bot) || raw.id === 'USLACKBOT',
     deleted: Boolean(raw.deleted)
   }
@@ -158,10 +165,12 @@ export function toMessage(raw: Raw, selfId: string): SlackMessage {
     files: ((raw.files as Raw[]) ?? []).map((f) => {
       const thumb = f.thumb_360 || f.thumb_480 || f.thumb_160 || null
       const image = String(f.mimetype ?? '').startsWith('image/') && !f.is_external && typeof thumb === 'string' && FILE_HOST.test(thumb)
+      const big = [f.thumb_1024, f.thumb_960, f.thumb_720, f.thumb_480, thumb].find((u) => typeof u === 'string' && FILE_HOST.test(u))
       return {
         name: f.mode === 'tombstone' ? 'File eliminato' : String(f.name || f.title || 'file'),
         url: f.permalink ? String(f.permalink) : null,
         thumb: image ? String(thumb) : null,
+        full: image && big ? String(big) : null,
         width: Number(f.thumb_360_w ?? f.thumb_480_w ?? 0),
         height: Number(f.thumb_360_h ?? f.thumb_480_h ?? 0)
       }
@@ -444,6 +453,8 @@ export default function activate(orca: OrcaWorkerApi): void {
           loadedAt: Date.now()
         }
         teams.set(teamId, data)
+        // Kept for the next start: the panel shows it at once and refreshes in the background.
+        orca.storage.set(`team.${teamId}`, data as unknown as never).catch((e) => orca.log(`team cache not saved: ${(e as Error).message}`))
         return data
       } finally {
         // A load dropped by bump() must not remove the newer one that replaced it.
@@ -529,25 +540,150 @@ export default function activate(orca: OrcaWorkerApi): void {
     await orca.storage.set(LIST_KEY, workspaces as unknown as never)
     teams.delete(teamId)
     forget(teamId)
-    await orca.storage.delete(`activity.${teamId}`)
+    histories.delete(teamId)
+    avatars.delete(teamId)
+    for (const k of ['activity', 'team', 'history', 'avatars']) await orca.storage.delete(`${k}.${teamId}`)
     orca.panels.post('ws.changed', { workspaces })
     return { workspaces }
   })
 
+  /** The team list from memory, else from the last start's copy in storage. */
+  async function cachedTeam(teamId: string): Promise<TeamData | null> {
+    const inMemory = teams.get(teamId)
+    if (inMemory) return inMemory
+    const stored = (await orca.storage.get(`team.${teamId}`).catch(() => null)) as unknown as TeamData | null
+    if (!stored || !Array.isArray(stored.convs) || !Array.isArray(stored.users)) return null
+    if (!teams.has(teamId)) teams.set(teamId, stored)
+    return teams.get(teamId) ?? null
+  }
+
   orca.panels.handle('team.load', async ({ teamId, fresh }) => {
-    const cached = teams.get(teamId)
-    if (!fresh && cached && Date.now() - cached.loadedAt < CACHE_MS) return cached
+    if (fresh) return loadTeam(teamId)
+    await token(teamId)
+    const cached = await cachedTeam(teamId)
+    if (cached && Date.now() - cached.loadedAt < CACHE_MS) return cached
+    if (cached) {
+      // An old copy answers now; the fresh one follows as an event.
+      void loadTeam(teamId)
+        .then((team) => orca.panels.post('team.changed', { team }))
+        .catch((e) => orca.log(`team refresh ${teamId}: ${(e as Error).message}`))
+      return cached
+    }
     return loadTeam(teamId)
   })
 
-  orca.panels.handle('history.load', async ({ teamId, channel, before }): Promise<HistoryPage> => {
+  type HistoryCache = Record<string, { messages: SlackMessage[]; hasMore: boolean; at: number }>
+  const histories = new Map<string, Promise<HistoryCache>>()
+  function historyCache(teamId: string): Promise<HistoryCache> {
+    let cache = histories.get(teamId)
+    if (!cache) {
+      cache = orca.storage
+        .get(`history.${teamId}`)
+        .then((v) => (v && typeof v === 'object' && !Array.isArray(v) ? (v as unknown as HistoryCache) : {}))
+        .catch(() => ({}))
+      histories.set(teamId, cache)
+    }
+    return cache
+  }
+
+  /** Keeps the newest page of the most recent chats, for an instant open next time. */
+  async function keepHistory(teamId: string, channel: string, page: { messages: SlackMessage[]; hasMore: boolean }): Promise<void> {
+    const cache = await historyCache(teamId)
+    cache[channel] = { messages: page.messages, hasMore: page.hasMore, at: Date.now() }
+    const order = Object.entries(cache).sort((a, b) => b[1].at - a[1].at)
+    for (const [old] of order.slice(HISTORY_KEPT)) delete cache[old]
+    if (!(await list()).some((w) => w.teamId === teamId)) return
+    await orca.storage.set(`history.${teamId}`, cache as unknown as never).catch((e) => orca.log(`history cache not saved: ${(e as Error).message}`))
+  }
+
+  orca.panels.handle('history.load', async ({ teamId, channel, before, cached }): Promise<HistoryPage | null> => {
     if (!isId(channel)) throw fail('invalid_params', 'Unknown conversation.')
     if (before !== undefined && !isTs(before)) throw fail('invalid_params', 'Bad message time.')
     const key = await token(teamId)
+    if (cached) {
+      // The copy from last time, without asking Slack; null when there is none.
+      const page = (await historyCache(teamId))[channel]
+      return page ? { messages: page.messages, hasMore: page.hasMore, users: [] } : null
+    }
     const raw = await slack(key, 'conversations.history', { channel, limit: 50, latest: before })
     const selfId = selfOf(teamId, await list())
     const messages = ((raw.messages as Raw[]) ?? []).map((m) => toMessage(m, selfId)).reverse()
-    return { messages, hasMore: Boolean(raw.has_more), users: await missingUsers(teamId, key, messages) }
+    const hasMore = Boolean(raw.has_more)
+    if (!before) await keepHistory(teamId, channel, { messages, hasMore })
+    return { messages, hasMore, users: await missingUsers(teamId, key, messages) }
+  })
+
+  // ---------- members and profile pictures ----------
+
+  orca.panels.handle('conv.members', async ({ teamId, channel }) => {
+    if (!isId(channel)) throw fail('invalid_params', 'Unknown conversation.')
+    const key = await token(teamId)
+    const raw = await slack(key, 'conversations.members', { channel, limit: 200 })
+    const ids: string[] = [...((raw.members as string[]) ?? [])]
+    let cursor = raw.response_metadata?.next_cursor ?? ''
+    // Up to 1,000 people: a bigger channel shows the first 1,000 and says so.
+    for (let page = 1; cursor && page < 5; page++) {
+      const next = await slack(key, 'conversations.members', { channel, limit: 200, cursor })
+      ids.push(...((next.members as string[]) ?? []))
+      cursor = next.response_metadata?.next_cursor ?? ''
+    }
+    const users = await missingUsers(teamId, key, ids.map((id) => ({ user: id, text: '' }) as SlackMessage))
+    return { ids: ids.filter(isId), more: Boolean(cursor), users }
+  })
+
+  const avatars = new Map<string, Promise<Record<string, string>>>()
+  function avatarCache(teamId: string): Promise<Record<string, string>> {
+    let cache = avatars.get(teamId)
+    if (!cache) {
+      cache = orca.storage
+        .get(`avatars.${teamId}`)
+        .then((v) => (v && typeof v === 'object' && !Array.isArray(v) ? (v as unknown as Record<string, string>) : {}))
+        .catch(() => ({}))
+      avatars.set(teamId, cache)
+    }
+    return cache
+  }
+
+  async function fetchAvatar(url: string): Promise<string | null> {
+    try {
+      const response = await fetch(url, { signal: AbortSignal.timeout(10_000) })
+      const type = response.headers.get('content-type') ?? ''
+      if (!response.ok || !type.startsWith('image/')) return null
+      const bytes = new Uint8Array(await response.arrayBuffer())
+      if (bytes.length > AVATAR_MAX) return null
+      return `data:${type.split(';')[0]};base64,${toBase64(bytes)}`
+    } catch {
+      return null
+    }
+  }
+
+  /** Profile pictures as data: URLs (the panel cannot fetch), kept for the next start. */
+  orca.panels.handle('avatars.get', async ({ teamId, ids }) => {
+    if (!Array.isArray(ids)) throw fail('invalid_params', 'Bad list.')
+    await token(teamId)
+    const cache = await avatarCache(teamId)
+    const team = await cachedTeam(teamId)
+    const byId = new Map([...(team?.users ?? []), ...(seen.get(teamId)?.values() ?? [])].map((u) => [u.id, u]))
+    const wanted = ids.filter(isId).slice(0, 40)
+    const missing = wanted.filter((id) => !cache[id] && byId.get(id)?.avatar)
+    let added = false
+    for (let i = 0; i < missing.length; i += 6) {
+      const got = await Promise.all(missing.slice(i, i + 6).map(async (id) => [id, await fetchAvatar(byId.get(id)!.avatar!)] as const))
+      for (const [id, data] of got)
+        if (data) {
+          cache[id] = data
+          added = true
+        }
+    }
+    if (added) {
+      const keys = Object.keys(cache)
+      for (const old of keys.slice(0, Math.max(0, keys.length - AVATARS_KEPT))) delete cache[old]
+      if ((await list()).some((w) => w.teamId === teamId))
+        await orca.storage.set(`avatars.${teamId}`, cache as unknown as never).catch((e) => orca.log(`avatars not saved: ${(e as Error).message}`))
+    }
+    const out: Record<string, string> = {}
+    for (const id of wanted) if (cache[id]) out[id] = cache[id]
+    return { avatars: out }
   })
 
   orca.panels.handle('thread.load', async ({ teamId, channel, ts }): Promise<HistoryPage> => {
@@ -755,7 +891,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     try {
       const state = await getState(teamId)
       const key = await token(teamId)
-      const team = teams.get(teamId)
+      const team = await cachedTeam(teamId)
       // Without a list nothing can be sorted; an old list still works, so refreshing it may fail.
       const softReload = () => reloadTeam(teamId).catch((e) => orca.log(`team refresh ${teamId}: ${(e as Error).message}`))
       if (!team) await reloadTeam(teamId)

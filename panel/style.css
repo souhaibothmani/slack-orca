@@ -1393,3 +1393,115 @@ button.reaction:hover {
   width: 13px;
   height: 13px;
 }
+
+/* ---------- profile pictures, members, full-screen image ---------- */
+
+img.avatar {
+  object-fit: cover;
+  background: var(--soft);
+}
+
+.member {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 6px 8px;
+  border-radius: 6px;
+  text-align: left;
+}
+
+.member:hover {
+  background: var(--hover);
+}
+
+.member .avatar {
+  width: 30px;
+  height: 30px;
+  font-size: 11px;
+}
+
+.member-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.member-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.member-text .muted {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tag {
+  flex: none;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: var(--soft);
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+}
+
+.thumb {
+  cursor: zoom-in;
+}
+
+.lightbox {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  display: flex;
+  flex-direction: column;
+  background: rgb(10 10 12 / 0.97);
+}
+
+.lightbox-bar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 8px 8px 8px 14px;
+  color: #fff;
+}
+
+.lightbox-bar .icon-btn {
+  color: #ddd;
+}
+
+.lightbox-bar .icon-btn:hover {
+  background: rgb(255 255 255 / 0.12);
+  color: #fff;
+}
+
+.lightbox-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+}
+
+.lightbox-img {
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  object-fit: contain;
+  padding: 0 10px 14px;
+  cursor: default;
+}
+
+.lightbox-wait {
+  margin: auto;
+  color: #ccc;
+}

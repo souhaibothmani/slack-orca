@@ -43,7 +43,7 @@ const history = {
     m(ts(20), 'U1', 'Here is the plan:\n```\n1. fix cert\n2. redeploy\n```', {
       files: [
         { name: 'plan.pdf', url: 'https://acme.slack.com/files/x', thumb: null, width: 0, height: 0 },
-        { name: 'screen.png', url: 'https://acme.slack.com/files/y', thumb: 'https://files.slack.com/t/screen_360.png', width: 360, height: 200 }
+        { name: 'screen.png', url: 'https://acme.slack.com/files/y', thumb: 'https://files.slack.com/t/screen_360.png', full: 'https://files.slack.com/t/screen_1024.png', width: 360, height: 200 }
       ]
     }),
     m(ts(19), 'U4', 'Thanks! :tada:')
@@ -71,7 +71,18 @@ const answers = {
   },
   'ws.disconnect': ({ teamId }) => ((workspaces = workspaces.filter((w) => w.teamId !== teamId)), { workspaces }),
   'team.load': ({ teamId }) => teams[teamId],
-  'history.load': ({ channel, before }) => ({ messages: before ? [] : (history[channel] ?? []).slice(), hasMore: channel === 'C2' && !before, users: [] }),
+  'history.load': ({ channel, before, cached }) => {
+    if (cached) return (window.__seenCache ||= new Set()).has(channel) ? { messages: (history[channel] ?? []).slice(), hasMore: false, users: [] } : null
+    if (!before) window.__seenCache = (window.__seenCache || new Set()).add(channel)
+    return { messages: before ? [] : (history[channel] ?? []).slice(), hasMore: channel === 'C2' && !before, users: [] }
+  },
+  'conv.members': () => ({ ids: ['U1', 'U2', 'U3', 'U4'], more: false, users: [] }),
+  // Robin and Sofia have a picture; the others keep their initials.
+  'avatars.get': ({ ids }) => ({
+    avatars: Object.fromEntries(
+      ids.filter((id) => id === 'U2' || id === 'U3').map((id) => [id, 'data:image/svg+xml;base64,' + btoa(`<svg xmlns="http://www.w3.org/2000/svg" width="72" height="72"><rect width="72" height="72" fill="${id === 'U2' ? '#c07a3a' : '#6a4fb0'}"/><circle cx="36" cy="28" r="14" fill="#f3d9c4"/><rect x="14" y="48" width="44" height="30" rx="14" fill="#f3d9c4"/></svg>`)])
+    )
+  }),
   'thread.load': ({ ts: t }) => ({ messages: threads[t] ?? [], hasMore: false, users: [] }),
   'message.send': (p) => {
     const msg = m(`${now}.${String(900 + ++n).padStart(6, '0')}`, 'U1', p.text, p.threadTs ? { threadTs: p.threadTs } : {})

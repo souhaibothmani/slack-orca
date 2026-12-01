@@ -15,6 +15,11 @@ function fakeSlack() {
   slackState = { posted: [] }
   globalThis.fetch = async (url, init = {}) => {
     const href = String(url)
+    if (href.startsWith('https://avatars.slack-edge.com/')) {
+      calls.push({ method: 'AVATAR', url: href, auth: init.headers?.Authorization })
+      if (href.includes('huge')) return new Response(new Uint8Array(100_000), { status: 200, headers: { 'content-type': 'image/jpeg' } })
+      return new Response(new Uint8Array([255, 216, 255]), { status: 200, headers: { 'content-type': 'image/jpeg' } })
+    }
     if (href.startsWith('https://files.slack.com/')) {
       calls.push({ method: 'FILE ' + (init.method ?? 'GET'), url: href, auth: init.headers?.Authorization, size: init.body?.length, redirect: init.redirect })
       if (href.includes('/upload/')) return new Response('OK', { status: 200 })
@@ -41,7 +46,15 @@ function fakeSlack() {
     if (method === 'users.list') {
       if (slackState.bigTeam && params.cursor) return new Response('', { status: 429, headers: { 'Retry-After': '30' } })
       if (slackState.bigTeam) return json({ ok: true, members: [{ id: 'U1', name: 'sam', profile: {} }], response_metadata: { next_cursor: 'more' } })
-      return json({ ok: true, members: [{ id: 'U1', name: 'sam', profile: { display_name: '', real_name: 'Sam' } }, { id: 'U2', name: 'robin', profile: { display_name: 'Robin V', real_name: 'Robin Vale' } }] })
+      return json({
+        ok: true,
+        members: [
+          { id: 'U1', name: 'sam', profile: { display_name: '', real_name: 'Sam', image_72: 'https://avatars.slack-edge.com/sam_72.jpg' } },
+          { id: 'U2', name: 'robin', profile: { display_name: 'Robin V', real_name: 'Robin Vale', title: 'Designer', image_72: 'https://avatars.slack-edge.com/robin_72.jpg' } },
+          { id: 'U3', name: 'big', profile: { real_name: 'Big Picture', image_72: 'https://avatars.slack-edge.com/huge_72.jpg' } },
+          { id: 'U4', name: 'odd', profile: { real_name: 'Odd Host', image_72: 'https://evil.example/a.jpg' } }
+        ]
+      })
     }
     if (method === 'users.info') {
       if (params.user === 'U404') return json({ ok: false, error: 'user_not_found' })
@@ -74,6 +87,10 @@ function fakeSlack() {
     }
     if (method === 'conversations.info') return json({ ok: true, channel: { id: params.channel, ...(slackState.lastRead?.[params.channel] ? { last_read: slackState.lastRead[params.channel] } : {}) } })
     if (method === 'conversations.mark') return json({ ok: true })
+    if (method === 'conversations.members') {
+      if (!params.cursor) return json({ ok: true, members: ['U1', 'U2'], response_metadata: { next_cursor: 'm2' } })
+      return json({ ok: true, members: ['U8'], response_metadata: { next_cursor: '' } })
+    }
     if (method === 'conversations.open') return json({ ok: true, channel: { id: 'D77' } })
     if (method === 'reactions.add') return json(slackState.reacted ? { ok: false, error: 'already_reacted' } : { ok: true })
     if (method === 'reactions.remove') return json({ ok: false, error: 'no_reaction' })
@@ -197,12 +214,12 @@ test('history.load: oldest first, bots, files, reactions, unknown people resolve
   assert.equal(page.hasMore, true)
   const [parent, bot, last] = page.messages
   assert.deepEqual(parent.files, [
-    { name: 'a.pdf', url: 'https://x/f', thumb: null, width: 0, height: 0 },
-    { name: 'File eliminato', url: null, thumb: null, width: 0, height: 0 },
-    { name: 'shot.png', url: null, thumb: 'https://files.slack.com/t/shot_360.png', width: 360, height: 200 },
+    { name: 'a.pdf', url: 'https://x/f', thumb: null, full: null, width: 0, height: 0 },
+    { name: 'File eliminato', url: null, thumb: null, full: null, width: 0, height: 0 },
+    { name: 'shot.png', url: null, thumb: 'https://files.slack.com/t/shot_360.png', full: 'https://files.slack.com/t/shot_360.png', width: 360, height: 200 },
     // External files and thumbnails off Slack's file host are never fetched with the token.
-    { name: 'ext.png', url: null, thumb: null, width: 0, height: 0 },
-    { name: 'odd.png', url: null, thumb: null, width: 0, height: 0 }
+    { name: 'ext.png', url: null, thumb: null, full: null, width: 0, height: 0 },
+    { name: 'odd.png', url: null, thumb: null, full: null, width: 0, height: 0 }
   ])
   assert.equal(parent.replyCount, 2)
   assert.equal(parent.edited, true)
@@ -634,4 +651,72 @@ test('Slack channel read marks found on the first look survive a worker restart'
   await again.tick()
   const after = (await again.ask('activity.get', { teamId: 'T1' })).activity.convs.map((x) => [x.channel, x.count])
   assert.deepEqual(after, before)
+})
+
+test('the channel and people list survives a restart; an old copy answers at once and a fresh one follows', async () => {
+  const first = fakeOrca()
+  await first.ask('ws.connect', { token: 'xoxp-acme' })
+  await first.ask('team.load', { teamId: 'T1' })
+  assert.ok(first.storage.has('team.T1'))
+  const again = fakeOrca({ storage: first.storage, secrets: first.secrets })
+  const before = calls.length
+  const fromCache = await again.ask('team.load', { teamId: 'T1' })
+  assert.equal(calls.length, before, 'a fresh copy is answered from storage without Slack')
+  assert.equal(fromCache.users.find((u) => u.id === 'U2').title, 'Designer')
+  // Older than 5 minutes: answered at once, refreshed in the background, told as team.changed.
+  again.storage.set('team.T1', { ...fromCache, loadedAt: 1 })
+  const third = fakeOrca({ storage: again.storage, secrets: again.secrets })
+  const stale = await third.ask('team.load', { teamId: 'T1' })
+  assert.equal(stale.loadedAt, 1)
+  await third.settle()
+  assert.ok(third.posts.some((p) => p.event === 'team.changed' && p.payload.team.loadedAt > 1))
+})
+
+test('a chat\'s newest page is kept for an instant open; older pages are not', async () => {
+  const { ask } = fakeOrca()
+  await ask('ws.connect', { token: 'xoxp-acme' })
+  assert.equal(await ask('history.load', { teamId: 'T1', channel: 'C1', cached: true }), null)
+  await ask('history.load', { teamId: 'T1', channel: 'C1' })
+  const before = calls.length
+  const kept = await ask('history.load', { teamId: 'T1', channel: 'C1', cached: true })
+  assert.equal(calls.length, before, 'no call to Slack')
+  assert.deepEqual(kept.messages.map((m) => m.ts), ['1.000001', '2.000002', '3.000003'])
+  await ask('history.load', { teamId: 'T1', channel: 'C1', before: '1.000001' })
+  assert.deepEqual((await ask('history.load', { teamId: 'T1', channel: 'C1', cached: true })).messages.map((m) => m.ts), ['1.000001', '2.000002', '3.000003'])
+})
+
+test('members: all pages, unknown people looked up', async () => {
+  const { ask } = fakeOrca()
+  await ask('ws.connect', { token: 'xoxp-acme' })
+  await ask('team.load', { teamId: 'T1' })
+  const out = await ask('conv.members', { teamId: 'T1', channel: 'C1' })
+  assert.deepEqual(out.ids, ['U1', 'U2', 'U8'])
+  assert.equal(out.more, false)
+  assert.deepEqual(out.users.map((u) => u.id), ['U8'])
+})
+
+test('profile pictures: public CDN without the token, size capped, other hosts ignored, kept across restarts', async () => {
+  const first = fakeOrca()
+  await first.ask('ws.connect', { token: 'xoxp-acme' })
+  await first.ask('team.load', { teamId: 'T1' })
+  const out = await first.ask('avatars.get', { teamId: 'T1', ids: ['U1', 'U2', 'U3', 'U4', 'U9'] })
+  assert.deepEqual(Object.keys(out.avatars).sort(), ['U1', 'U2'])
+  assert.equal(out.avatars.U2, 'data:image/jpeg;base64,/9j/')
+  const fetched = calls.filter((c) => c.method === 'AVATAR')
+  assert.ok(fetched.every((c) => c.auth === undefined), 'the token never goes to the CDN')
+  assert.ok(!fetched.some((c) => c.url.includes('evil')))
+  const again = fakeOrca({ storage: first.storage, secrets: first.secrets })
+  const before = calls.length
+  assert.deepEqual(Object.keys((await again.ask('avatars.get', { teamId: 'T1', ids: ['U2'] })).avatars), ['U2'])
+  assert.equal(calls.length, before, 'from storage, no download')
+})
+
+test('disconnect removes every cache of the workspace', async () => {
+  const { ask, storage } = fakeOrca()
+  await ask('ws.connect', { token: 'xoxp-acme' })
+  await ask('team.load', { teamId: 'T1' })
+  await ask('history.load', { teamId: 'T1', channel: 'C1' })
+  await ask('avatars.get', { teamId: 'T1', ids: ['U2'] })
+  await ask('ws.disconnect', { teamId: 'T1' })
+  assert.deepEqual([...storage.keys()].filter((k) => k.endsWith('.T1')), [])
 })

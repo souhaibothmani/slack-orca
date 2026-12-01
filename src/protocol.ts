@@ -11,8 +11,13 @@ declare module 'orca' {
     'ws.disconnect': { input: { teamId: string }; output: { workspaces: Workspace[] } }
     /** The conversations the person is in, and the workspace's people. `fresh` skips the cache. */
     'team.load': { input: { teamId: string; fresh?: boolean }; output: TeamData }
-    /** One page of a conversation, oldest first. No `before` = the newest page. */
-    'history.load': { input: { teamId: string; channel: string; before?: string }; output: HistoryPage }
+    /** One page of a conversation, oldest first. No `before` = the newest page. `cached`: the copy
+     *  kept from last time, without asking Slack (null when there is none). */
+    'history.load': { input: { teamId: string; channel: string; before?: string; cached?: boolean }; output: HistoryPage | null }
+    /** Who is in a conversation (up to 1,000; `more` when there are more). */
+    'conv.members': { input: { teamId: string; channel: string }; output: { ids: string[]; more: boolean; users: SlackUser[] } }
+    /** Profile pictures as data: URLs, up to 40 per call; people without one are left out. */
+    'avatars.get': { input: { teamId: string; ids: string[] }; output: { avatars: Record<string, string> } }
     /** A thread: its parent first, then the replies. */
     'thread.load': { input: { teamId: string; channel: string; ts: string }; output: HistoryPage }
     /** `text` is already Slack-encoded (mentions as <@U…>, & < > escaped). */
@@ -51,6 +56,8 @@ declare module 'orca' {
     'conv.touched': { teamId: string; channel: string; threadTs: string | null }
     /** A workspace's new activity changed (a search, or a read mark). */
     'activity.changed': { activity: Activity; totals: Record<string, Totals> }
+    /** A fresher team list than the one answered from the cache. */
+    'team.changed': { team: TeamData }
   }
 }
 
@@ -84,6 +91,8 @@ export type SlackUser = {
   realName: string
   /** The job title on the profile; empty when not set. */
   title: string
+  /** The profile picture on Slack's CDN; the worker turns it into a data: URL (avatars.get). */
+  avatar: string | null
   bot: boolean
   deleted: boolean
 }
@@ -102,6 +111,8 @@ export type SlackFile = {
   url: string | null
   /** Images only: a files.slack.com thumbnail the worker can fetch. */
   thumb: string | null
+  /** Images only: the biggest Slack-hosted version, for the full-screen view. */
+  full: string | null
   width: number
   height: number
 }

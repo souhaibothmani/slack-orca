@@ -16,7 +16,16 @@ Slack in Orca's right sidebar, as yourself. Two screens:
    code, quotes, files, image thumbnails, reactions and "N risposte". Opening a chat marks it read
    here and in Slack. Click a name or an avatar for the profile card and **Messaggio**. Hover a
    message to react, reply in a thread, open it in Slack, or edit and delete your own. A thread
-   opens inside this screen; **Invia anche in #canale** broadcasts your reply.
+   opens inside this screen; **Invia anche in #canale** broadcasts your reply. The 👥 button in
+   the header lists the members (search, click to write). A click on an image opens it over the
+   whole panel (Esc closes it). People show their Slack profile picture.
+
+## What is kept between starts
+
+So nothing starts from zero: the channel and people list, the newest page of the 12 most recent
+chats, and up to 400 profile pictures are kept in the plugin's storage, per workspace. The panel
+shows them at once and refreshes from Slack in the background. Disconnecting a workspace deletes
+them. Profile pictures come from Slack's public CDN, fetched without the token.
 
 The composer: Enter sends, Shift+Enter adds a line. Type `@` for people (and `@here`, `@channel`,
 `@everyone`) or `#` for channels; arrows and Enter or Tab pick. Mentions go out as real Slack
