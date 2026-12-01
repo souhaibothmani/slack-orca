@@ -1,5 +1,6 @@
 // The panel's pure logic, with no DOM: Slack text in and out, mentions, lists and times.
 // Tested in Node by test/logic.test.mjs.
+import { EMOJI_DATA, SKIN_TONE } from './emoji-data.js'
 
 // ---------- times ----------
 
@@ -154,8 +155,42 @@ const EMOJI = {
   new: '🆕', sos: '🆘', no_entry: '⛔', stop_sign: '🛑', checkered_flag: '🏁', triangular_flag_on_post: '🚩'
 }
 
+/** The emoji for a Slack name (":wave::skin-tone-3:" without the outer colons), or null. */
 export function emoji(name) {
-  return EMOJI[String(name).replace(/::skin-tone-\d$/, '')] ?? null
+  const [, base, tone] = /^(.*?)(?:::skin-tone-([2-6]))?$/.exec(String(name))
+  // Own keys only: ":constructor:" or ":tostring:" must not find the object's built-ins.
+  const char = Object.hasOwn(EMOJI, base) ? EMOJI[base] : Object.hasOwn(EMOJI_DATA, base) ? EMOJI_DATA[base] : null
+  if (!char) return null
+  // Slack's skin-tone-2..6 are the five Unicode skin modifiers, U+1F3FB..U+1F3FF.
+  if (tone && SKIN_TONE.has(base)) return char.replace(/\uFE0F/g, '') + String.fromCodePoint(0x1f3fb + Number(tone) - 2)
+  return char
+}
+
+/** Names for the reaction picker: the common ones first, then every emoji whose name matches. */
+export function searchEmoji(query, limit = 48) {
+  const q = String(query).trim().toLowerCase()
+  if (!q) return EMOJI_NAMES.slice(0, limit)
+  const seen = new Set()
+  const out = []
+  for (const n of [...EMOJI_NAMES, ...Object.keys(EMOJI_DATA)]) {
+    if (out.length >= limit) break
+    const char = emoji(n)
+    if (!n.includes(q) || seen.has(char)) continue
+    seen.add(char)
+    out.push(n)
+  }
+  return out
+}
+
+/** "Robin Vale, Sofia and you reacted with :raised_hands:" for a reaction's tooltip. */
+export function whoReacted(ctx, r) {
+  const ids = Array.isArray(r.users) ? r.users : []
+  const names = ids.map((id) => (id === ctx.selfId ? 'you' : userLabel(ctx, id)))
+  const more = Math.max(0, r.count - ids.length)
+  if (more) names.push(`${more} other${more === 1 ? '' : 's'}`)
+  if (!names.length) return `:${r.name}:`
+  const list = names.length === 1 ? names[0] : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`
+  return `${list} reacted with :${r.name}:`
 }
 
 export const unescape = (s) => String(s).replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&')
@@ -455,11 +490,15 @@ export const EMOJI_NAMES = (() => {
 })()
 
 /** Who reacted is not kept; the count and whether you did are. Toggling yours changes both. */
-export function toggleReaction(reactions, name) {
+export function toggleReaction(reactions, name, selfId = '') {
   const found = reactions.find((r) => r.name === name)
-  if (!found) return [...reactions, { name, count: 1, mine: true }]
-  if (!found.mine) return reactions.map((r) => (r.name === name ? { ...r, count: r.count + 1, mine: true } : r))
-  return reactions.map((r) => (r.name === name ? { ...r, count: r.count - 1, mine: false } : r)).filter((r) => r.count > 0)
+  const users = (r) => (Array.isArray(r.users) ? r.users : [])
+  if (!found) return [...reactions, { name, count: 1, mine: true, users: selfId ? [selfId] : [] }]
+  if (!found.mine)
+    return reactions.map((r) => (r.name === name ? { ...r, count: r.count + 1, mine: true, users: selfId ? [...users(r), selfId] : users(r) } : r))
+  return reactions
+    .map((r) => (r.name === name ? { ...r, count: r.count - 1, mine: false, users: users(r).filter((u) => u !== selfId) } : r))
+    .filter((r) => r.count > 0)
 }
 
 // ---------- the Slack app manifest shown in Connect (same as slack-app-manifest.json) ----------

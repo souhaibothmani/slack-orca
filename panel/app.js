@@ -2,13 +2,14 @@
 // (`orca.plugin.request` / `orca.plugin.on`), which is the part that calls Slack.
 // Screens: Connect -> Conversations -> Conversation -> Thread, with a back button.
 import {
-  EMOJI_NAMES,
   MANIFEST_TEXT,
   archiveUrl,
   clock,
   cmpTs,
   convTitle,
   firstUnread,
+  searchEmoji,
+  whoReacted,
   dayLabel,
   decode,
   emoji,
@@ -766,7 +767,7 @@ async function react(m, name) {
   if (!conv) return
   const on = !m.reactions.find((r) => r.name === name)?.mine
   const before = m.reactions
-  m.reactions = toggleReaction(m.reactions, name)
+  m.reactions = toggleReaction(m.reactions, name, ctx().selfId)
   S.emojiFor = null
   render()
   const [teamId, channel] = conv.key.split(':')
@@ -1125,7 +1126,7 @@ function reactions(m) {
     m.reactions.map((r) =>
       h(
         'button',
-        { class: `reaction${r.mine ? ' mine' : ''}`, title: `:${r.name}:`, 'aria-label': `Reaction ${r.name}`, onclick: () => react(m, r.name) },
+        { class: `reaction${r.mine ? ' mine' : ''}`, title: whoReacted(ctx(), r), 'aria-label': whoReacted(ctx(), r), onclick: () => react(m, r.name) },
         emoji(r.name) ?? `:${r.name}:`,
         ' ',
         String(r.count)
@@ -1146,7 +1147,7 @@ function openEmoji(e, m) {
 function emojiPicker(m) {
   if (S.emojiFor !== m.ts) return null
   const q = S.emojiQuery.trim().toLowerCase()
-  const names = EMOJI_NAMES.filter((n) => !q || n.includes(q)).slice(0, 48)
+  const names = searchEmoji(q)
   return h(
     'div',
     { class: 'popover emoji-pop', onclick: (e) => e.stopPropagation() },
@@ -1163,7 +1164,7 @@ function emojiPicker(m) {
         if (e.key === 'Escape') return (S.emojiFor = null), render()
         if (e.key !== 'Enter') return
         const now = S.emojiQuery.trim().toLowerCase()
-        const best = EMOJI_NAMES.find((n) => !now || n.includes(now))
+        const best = searchEmoji(now, 1)[0]
         const target = [...(S.conv?.messages ?? []), ...(S.thread?.messages ?? [])].find((x) => x.ts === S.emojiFor)
         if (best && target) react(target, best)
       }

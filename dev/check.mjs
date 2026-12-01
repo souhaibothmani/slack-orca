@@ -158,6 +158,12 @@ const gap = await page.locator('[data-k="body"]').evaluate((b) => b.scrollHeight
 if (gap > 5) fail('conversation did not open at the bottom: ' + gap)
 if (!(await get('__read')).includes('C2')) fail('conversation not marked read')
 
+// Who reacted shows on hover; every standard emoji in the text is drawn.
+const tip = await page.getAttribute('.reaction.mine', 'title')
+if (tip !== 'Sam and Robin Vale reacted with :+1:'.replace('Sam', 'you')) fail('reaction tooltip: ' + tip)
+const thanks = await page.locator('.msg', { hasText: 'Thanks!' }).locator('.text').textContent()
+if (!thanks.includes('✈️') || !thanks.includes('👋🏼')) fail('emoji in text: ' + thanks)
+
 // Reactions: click yours to take it back; the picker adds a new one.
 await page.click('.reaction.mine')
 await page.locator('.msg', { hasText: 'Thanks!' }).hover()

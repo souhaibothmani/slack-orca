@@ -39,14 +39,14 @@ const history = {
     m(ts(89), 'U2', 'Logs are here: <https://logs.example.com/x|the log viewer>'),
     m(ts(80), 'U1', 'On it. I think it is the cert again.\n&gt; The certificate chain is incomplete', { edited: true }),
     m(ts(70), null, 'Build #412 passed', { botName: 'GitHub', subtype: 'bot_message' }),
-    m(ts(40), 'U3', 'Can we move the review to 3pm? <!here>', { threadTs: ts(40), replyCount: 2, reactions: [{ name: '+1', count: 2, mine: true }, { name: 'eyes', count: 1, mine: false }] }),
+    m(ts(40), 'U3', 'Can we move the review to 3pm? <!here>', { threadTs: ts(40), replyCount: 2, reactions: [{ name: '+1', count: 2, mine: true, users: ['U1', 'U2'] }, { name: 'eyes', count: 1, mine: false, users: ['U4'] }] }),
     m(ts(20), 'U1', 'Here is the plan:\n```\n1. fix cert\n2. redeploy\n```', {
       files: [
         { name: 'plan.pdf', url: 'https://acme.slack.com/files/x', thumb: null, width: 0, height: 0 },
         { name: 'screen.png', url: 'https://acme.slack.com/files/y', thumb: 'https://files.slack.com/t/screen_360.png', full: 'https://files.slack.com/t/screen_1024.png', width: 360, height: 200 }
       ]
     }),
-    m(ts(19), 'U4', 'Thanks! :tada:')
+    m(ts(19), 'U4', 'Thanks! :tada: Safe travels :airplane: :wave::skin-tone-3:')
   ]
 }
 const threads = { [ts(40)]: [history.C2[5], m(ts(35), 'U2', 'Fine for me'), m(ts(30), 'U1', 'Ok, moved.')] }

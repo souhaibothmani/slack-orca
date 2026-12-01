@@ -209,9 +209,9 @@ test('preview: first line with text, names for mentions, cut', () => {
 
 test('reactions toggle yours; emoji names are one per picture', () => {
   const r = [{ name: '+1', count: 2, mine: false }, { name: 'eyes', count: 1, mine: true }]
-  assert.deepEqual(L.toggleReaction(r, '+1')[0], { name: '+1', count: 3, mine: true })
+  assert.deepEqual(L.toggleReaction(r, '+1')[0], { name: '+1', count: 3, mine: true, users: [] })
   assert.deepEqual(L.toggleReaction(r, 'eyes').map((x) => x.name), ['+1'])
-  assert.deepEqual(L.toggleReaction([], 'tada'), [{ name: 'tada', count: 1, mine: true }])
+  assert.deepEqual(L.toggleReaction([], 'tada'), [{ name: 'tada', count: 1, mine: true, users: [] }])
   assert.ok(L.EMOJI_NAMES.includes('+1') && !L.EMOJI_NAMES.includes('thumbsup'))
 })
 
@@ -233,4 +233,25 @@ test('firstUnread: the first message by someone else after the read mark', () =>
   assert.equal(L.firstUnread(msgs, '9.000001', 'U1'), '10.000001')
   assert.equal(L.firstUnread(msgs, '13.000001', 'U1'), null)
   assert.equal(L.firstUnread(msgs, null, 'U1'), null)
+})
+
+test('every standard emoji name, with skin tones; built-in names are not emoji', () => {
+  assert.equal(L.emoji('airplane'), '✈️')
+  assert.equal(L.emoji('wave::skin-tone-3'), '👋🏼')
+  assert.equal(L.emoji('+1::skin-tone-5'), '👍🏾')
+  assert.equal(L.emoji('constructor'), null)
+  assert.equal(L.emoji('toString'), null)
+  assert.equal(L.emoji('not_an_emoji_name'), null)
+  assert.equal(L.plain(L.inline('Safe travels, guys! :airplane: :constructor:', ctx)), 'Safe travels, guys! ✈️ :constructor:')
+  assert.deepEqual(L.searchEmoji('plane').slice(0, 2), ['airplane', 'small_airplane'])
+  assert.equal(L.searchEmoji('').length, 48)
+})
+
+test('who reacted: names, you, and the ones Slack did not list', () => {
+  assert.equal(L.whoReacted(ctx, { name: 'raised_hands', count: 3, users: ['U2', 'U1', 'U3'] }), 'Robin Vale, you and Alex reacted with :raised_hands:')
+  assert.equal(L.whoReacted(ctx, { name: '+1', count: 1, users: ['U2'] }), 'Robin Vale reacted with :+1:')
+  assert.equal(L.whoReacted(ctx, { name: '+1', count: 5, users: ['U2'] }), 'Robin Vale and 4 others reacted with :+1:')
+  assert.equal(L.whoReacted(ctx, { name: 'eyes', count: 2 }), '2 others reacted with :eyes:')
+  const toggled = L.toggleReaction([{ name: '+1', count: 1, mine: false, users: ['U2'] }], '+1', 'U1')
+  assert.deepEqual(toggled[0].users, ['U2', 'U1'])
 })

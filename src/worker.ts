@@ -185,7 +185,9 @@ export function toMessage(raw: Raw, selfId: string): SlackMessage {
     reactions: ((raw.reactions as Raw[]) ?? []).map((r) => ({
       name: String(r.name),
       count: Number(r.count ?? 0),
-      mine: Array.isArray(r.users) && r.users.includes(selfId)
+      mine: Array.isArray(r.users) && r.users.includes(selfId),
+      // Who reacted (Slack may list fewer than `count`): the panel shows them on hover.
+      users: Array.isArray(r.users) ? r.users.filter((u: unknown): u is string => typeof u === 'string').slice(0, 50) : []
     }))
   }
 }

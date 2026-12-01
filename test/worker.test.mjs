@@ -225,7 +225,7 @@ test('history.load: oldest first, bots, files, reactions, unknown people resolve
   assert.equal(parent.edited, true)
   assert.equal(bot.botName, 'GitHub')
   assert.equal(bot.text, 'PR merged')
-  assert.deepEqual(last.reactions, [{ name: '+1', count: 2, mine: true }])
+  assert.deepEqual(last.reactions, [{ name: '+1', count: 2, mine: true, users: ['U1', 'U2'] }])
   assert.deepEqual(page.users.map((u) => u.id), ['U7'])
   const infos = calls.filter((c) => c.method === 'users.info').length
   await ask('history.load', { teamId: 'T1', channel: 'C1' })

@@ -143,7 +143,13 @@ export type Activity = {
 
 export type Totals = { unread: number; mentions: number }
 
-export type SlackReaction = { name: string; count: number; mine: boolean }
+export type SlackReaction = {
+  name: string
+  count: number
+  mine: boolean
+  /** Who reacted, as far as Slack lists them (up to 50); `count` can be higher. */
+  users: string[]
+}
 
 export type SlackMessage = {
   ts: string
