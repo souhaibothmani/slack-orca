@@ -175,8 +175,16 @@ async function loadFavorites() {
 
 const favoritesOf = (teamId) => (Array.isArray(S.favorites[teamId]) ? S.favorites[teamId] : [])
 
-async function toggleFavorite(e, channel) {
+/** Favourite writes go one after the other: two quick stars never read the same stored value. */
+let favWrites = Promise.resolve()
+
+function toggleFavorite(e, channel) {
   e.stopPropagation()
+  favWrites = favWrites.then(() => writeFavorite(channel))
+  return favWrites
+}
+
+async function writeFavorite(channel) {
   const teamId = S.nav.team
   const was = favoritesOf(teamId).includes(channel)
   const flip = (all) => {
@@ -1286,17 +1294,17 @@ function convRow(c, title, unread) {
   // Two sibling buttons, the chat and the star: each one reachable and pressable on its own.
   return h(
     'div',
-    { class: `row-wrap${unread ? ' unread' : ''}`, key: `c-${c.id}` },
+    { class: `row-wrap${unread ? ' unread' : ''}` },
     h(
       'button',
-      { class: `row${c.kind === 'dm' || c.kind === 'group' ? ' dm' : ''}${unread ? ' unread' : ''}`, onclick: () => openConv(c.id) },
+      { class: `row${c.kind === 'dm' || c.kind === 'group' ? ' dm' : ''}${unread ? ' unread' : ''}`, key: `c-${c.id}`, onclick: () => openConv(c.id) },
       convIcon(c),
       h('span', { class: 'name' }, title),
       unread ? badge(unread.count, unread.mention) : null
     ),
     h(
       'button',
-      { class: `star${fav ? ' on' : ''}`, title: fav ? 'Togli dai preferiti' : 'Aggiungi ai preferiti', 'aria-label': `${fav ? 'Togli dai preferiti' : 'Aggiungi ai preferiti'} ${title}`, onclick: (e) => toggleFavorite(e, c.id) },
+      { class: `star${fav ? ' on' : ''}`, key: `star-${c.id}`, title: fav ? 'Togli dai preferiti' : 'Aggiungi ai preferiti', 'aria-label': `${fav ? 'Togli dai preferiti' : 'Aggiungi ai preferiti'} ${title}`, onclick: (e) => toggleFavorite(e, c.id) },
       icon('star')
     )
   )

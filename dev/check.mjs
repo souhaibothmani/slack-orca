@@ -77,6 +77,7 @@ await page.keyboard.press('Enter')
 await page.waitForTimeout(150)
 if (!(await page.isVisible('.section.fold >> text=Canali'))) fail('Enter on the star left the home screen')
 if (!(await page.isVisible('[aria-label="Togli dai preferiti Sofia"]'))) fail('Enter on the star did not make Sofia a favourite')
+if ((await focused()) !== 'Togli dai preferiti Sofia') fail('the star lost focus after Enter: ' + (await focused()))
 await page.click('[aria-label="Togli dai preferiti Sofia"]')
 
 // Sections fold like Slack's.
