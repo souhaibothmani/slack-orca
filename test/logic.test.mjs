@@ -214,3 +214,10 @@ test('reactions toggle yours; emoji names are one per picture', () => {
   assert.deepEqual(L.toggleReaction([], 'tada'), [{ name: 'tada', count: 1, mine: true }])
   assert.ok(L.EMOJI_NAMES.includes('+1') && !L.EMOJI_NAMES.includes('thumbsup'))
 })
+
+test('the manifest shown in Connect is the one in slack-app-manifest.json', async () => {
+  const { readFile } = await import('node:fs/promises')
+  const file = JSON.parse(await readFile(new URL('../slack-app-manifest.json', import.meta.url), 'utf8'))
+  assert.deepEqual(L.MANIFEST, file)
+  assert.deepEqual(JSON.parse(L.MANIFEST_TEXT), file)
+})

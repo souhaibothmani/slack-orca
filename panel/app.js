@@ -3,6 +3,7 @@
 // Screens: Connect -> Conversations -> Conversation -> Thread, with a back button.
 import {
   EMOJI_NAMES,
+  MANIFEST_TEXT,
   archiveUrl,
   clock,
   cmpTs,
@@ -134,6 +135,9 @@ const S = {
   query: '',
   /** What is pasted in Connect, kept when a connect fails. */
   token: '',
+  /** Connect: the manifest box is open; 'copied' or 'select' after the copy button. */
+  manifestOpen: false,
+  copied: null,
   menu: false,
   pending: 0,
   error: null,
@@ -1146,9 +1150,22 @@ function connectScreen() {
       h(
         'ol',
         { class: 'how' },
-        step(1, 'Apri ', link('https://api.slack.com/apps?new_app=1', 'api.slack.com/apps'), ', scegli ', h('b', {}, 'From a manifest'), ' e il workspace.'),
-        step(2, 'Incolla slack-app-manifest.json di questo plugin, poi ', h('b', {}, 'Create'), '.'),
-        step(3, h('b', {}, 'Install to Workspace'), ', consenti, e copia lo ', h('b', {}, 'User OAuth Token'), ' (xoxp-).'),
+        step(1, 'Apri ', link('https://api.slack.com/apps?new_app=1', 'api.slack.com/apps'), ', scegli ', h('b', {}, 'Paste a manifest'), ' e il workspace.'),
+        step(
+          2,
+          'Cancella l’esempio, incolla il ',
+          h(
+            'button',
+            { class: 'linkish', 'aria-expanded': String(S.manifestOpen), onclick: () => ((S.manifestOpen = !S.manifestOpen), (S.copied = null), render()) },
+            'manifest',
+            icon('chevron', S.manifestOpen ? 'up' : '')
+          ),
+          ' e premi ',
+          h('b', {}, 'Create'),
+          '.',
+          S.manifestOpen ? manifestBox() : null
+        ),
+        step(3, 'In ', h('b', {}, 'OAuth & Permissions'), ': ', h('b', {}, 'Install to Workspace'), ', consenti, e copia lo ', h('b', {}, 'User OAuth Token'), ' (xoxp-).'),
         step(4, 'Incollalo qui sopra. Rifai per ogni workspace: ', h('b', {}, 'un’app per workspace'), ', altrimenti Slack rallenta la lettura a una chiamata al minuto.')
       )
     )
@@ -1158,6 +1175,37 @@ function connectScreen() {
 function badge(n, mention) {
   if (!n) return null
   return h('span', { class: `badge${mention ? ' hot' : ''}` }, n > 99 ? '99+' : String(n))
+}
+
+/** The manifest, with a copy button: the clipboard API when the frame allows it, else select and copy. */
+function manifestBox() {
+  const text = h('textarea', { class: 'manifest', readonly: true, rows: 14, spellcheck: 'false', 'aria-label': 'Manifest', value: MANIFEST_TEXT })
+  const copy = async () => {
+    let done = false
+    try {
+      await navigator.clipboard.writeText(MANIFEST_TEXT)
+      done = true
+    } catch {
+      text.focus()
+      text.select()
+      try {
+        done = document.execCommand('copy')
+      } catch {}
+    }
+    S.copied = done ? 'copied' : 'select'
+    render()
+  }
+  return h(
+    'div',
+    { class: 'manifest-box' },
+    text,
+    h(
+      'div',
+      { class: 'manifest-actions' },
+      S.copied === 'select' ? h('span', { class: 'muted' }, 'Copia non permessa qui: il testo è selezionato, premi Cmd+C.') : null,
+      h('button', { class: 'btn primary', onclick: copy }, S.copied === 'copied' ? 'Copiato' : 'Copia')
+    )
+  )
 }
 
 function wsMenu() {

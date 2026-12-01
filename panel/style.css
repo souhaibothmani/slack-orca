@@ -1262,3 +1262,55 @@ button.reaction:hover {
   width: 14px;
   height: 14px;
 }
+
+/* ---------- connect: the manifest box ---------- */
+
+.linkish {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  color: var(--mention-fg);
+  font-weight: 600;
+}
+
+.linkish:hover {
+  text-decoration: underline;
+}
+
+.linkish svg {
+  width: 14px;
+  height: 14px;
+}
+
+.linkish svg.up {
+  transform: rotate(180deg);
+}
+
+.manifest-box {
+  margin-top: 8px;
+}
+
+.manifest {
+  display: block;
+  width: 100%;
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  outline: 0;
+  resize: vertical;
+  background: var(--soft);
+  color: var(--fg);
+  font: 11px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+.manifest-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.manifest-actions .btn {
+  height: 28px;
+}

@@ -553,3 +553,9 @@ test('a failed refresh of an old channel list does not stop the notifications', 
   assert.equal(activity.error, null)
   assert.deepEqual(shown.map((n) => n.body), ['still here'])
 })
+
+test('the scopes the worker checks are exactly the manifest scopes', async () => {
+  const { readFile } = await import('node:fs/promises')
+  const file = JSON.parse(await readFile(new URL('../slack-app-manifest.json', import.meta.url), 'utf8'))
+  assert.deepEqual([...SCOPES].sort(), [...file.oauth_config.scopes.user].sort())
+})

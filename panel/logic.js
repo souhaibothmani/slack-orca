@@ -461,3 +461,39 @@ export function toggleReaction(reactions, name) {
   if (!found.mine) return reactions.map((r) => (r.name === name ? { ...r, count: r.count + 1, mine: true } : r))
   return reactions.map((r) => (r.name === name ? { ...r, count: r.count - 1, mine: false } : r)).filter((r) => r.count > 0)
 }
+
+// ---------- the Slack app manifest shown in Connect (same as slack-app-manifest.json) ----------
+
+export const MANIFEST = {
+  display_information: {
+    name: 'Orca Slack',
+    description: 'Read and write Slack from the Orca sidebar, as yourself.'
+  },
+  oauth_config: {
+    scopes: {
+      user: [
+        'channels:read',
+        'groups:read',
+        'im:read',
+        'mpim:read',
+        'channels:history',
+        'groups:history',
+        'im:history',
+        'mpim:history',
+        'users:read',
+        'chat:write',
+        'search:read',
+        'im:write',
+        'channels:write',
+        'groups:write',
+        'mpim:write',
+        'reactions:write',
+        'files:read',
+        'files:write'
+      ]
+    }
+  },
+  settings: { org_deploy_enabled: false, socket_mode_enabled: false, is_hosted: false, token_rotation_enabled: false }
+}
+
+export const MANIFEST_TEXT = JSON.stringify(MANIFEST, null, 2)
