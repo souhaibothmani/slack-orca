@@ -417,7 +417,7 @@ function cleanText(text: unknown): string {
 
 const isTs = (value: unknown): value is string => typeof value === 'string' && /^\d+\.\d+$/.test(value)
 const isId = (value: unknown): value is string => typeof value === 'string' && /^[A-Z0-9]+$/.test(value)
-const isEmoji = (value: unknown): value is string => typeof value === 'string' && /^[a-z0-9_+'-]+(::skin-tone-[2-6])?$/.test(value)
+const isEmoji = (value: unknown): value is string => typeof value === 'string' && /^[a-z0-9_+'-]+(::skin-tone-[2-6](?:-[2-6])?)?$/.test(value)
 
 /** Stops the search loop; Orca awaits it before it stops the worker. */
 let stopLoop: (() => void) | null = null
