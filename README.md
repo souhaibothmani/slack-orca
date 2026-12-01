@@ -62,9 +62,14 @@ the plugin's data folder (workspaces, tokens, favourites, cache). In a terminal 
 that runs Orca:
 
 ```sh
-orca plugin list                                   # the plugin key, e.g. souhaibothmani.slack-orca
-orca plugin update souhaibothmani.slack-orca       # fetches the newest commit, keeps the data
-orca plugin update souhaibothmani.slack-orca --approve ap1-…   # only if it asks for approval
+orca plugin update souhaibothmani.slack-orca
+```
+
+If it asks for approval, run it again with `--approve ap1-…` and the code it prints. If it says the
+plugin is pinned to a commit, install it once from the branch, then `update` works from then on:
+
+```sh
+orca plugin install souhaibothmani/slack-orca --ref main
 ```
 
 Then close and open the panel. The plugin page shows the new version.
