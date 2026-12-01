@@ -1126,12 +1126,17 @@ function reactions(m) {
     m.reactions.map((r) =>
       h(
         'button',
-        { class: `reaction${r.mine ? ' mine' : ''}`, 'aria-label': whoReacted(ctx(), r), onclick: () => react(m, r.name) },
+        {
+          class: `reaction${r.mine ? ' mine' : ''}`,
+          'aria-label': whoReacted(ctx(), r),
+          // Read by the shared tooltip (Orca's frame does not show the browser's title tooltips).
+          'data-tip': whoReacted(ctx(), r),
+          'data-tip-emoji': emoji(r.name) ?? `:${r.name}:`,
+          onclick: () => react(m, r.name)
+        },
         emoji(r.name) ?? `:${r.name}:`,
         ' ',
-        String(r.count),
-        // Drawn by the panel: Orca's frame does not show the browser's own title tooltips.
-        h('span', { class: 'tip', role: 'tooltip' }, h('span', { class: 'tip-emoji' }, emoji(r.name) ?? `:${r.name}:`), whoReacted(ctx(), r))
+        String(r.count)
       )
     ),
     h('button', { class: 'reaction add', title: 'Add reaction', 'aria-label': 'Add reaction', onclick: (e) => openEmoji(e, m) }, icon('smile'))
@@ -1907,6 +1912,7 @@ function render() {
     fresh.replaceWith(old)
   }
   root.replaceChildren(next)
+  if (tooltip.classList.contains('on')) showTip(root.querySelector('[data-tip]:hover') ?? root.querySelector('[data-tip]:focus-visible'))
   const box = lightbox()
   if (box) {
     next.inert = true
@@ -1967,6 +1973,38 @@ document.addEventListener('drop', (e) => {
   if (files && files.length) addFiles(draftKey(), files)
   root.querySelector(`[data-k="${CSS.escape('compose:' + draftKey())}"]`)?.focus()
 })
+
+// "Who reacted": one tooltip outside the redrawn and scrolling tree, placed over the hovered
+// chip from its rect, below it when there is no room above, and kept inside the panel.
+const tooltip = h('div', { class: 'tooltip', role: 'tooltip', 'aria-hidden': 'true' }, h('span', { class: 'tip-emoji' }), h('span', { class: 'tip-text' }))
+document.body.append(tooltip)
+
+function showTip(chip) {
+  if (!chip?.dataset?.tip || !chip.isConnected) return hideTip()
+  tooltip.querySelector('.tip-emoji').textContent = chip.dataset.tipEmoji ?? ''
+  tooltip.querySelector('.tip-text').textContent = chip.dataset.tip
+  tooltip.classList.add('on')
+  const r = chip.getBoundingClientRect()
+  const t = tooltip.getBoundingClientRect()
+  const gap = 6
+  const top = r.top - t.height - gap >= 4 ? r.top - t.height - gap : r.bottom + gap
+  const left = Math.min(Math.max(4, r.left), window.innerWidth - t.width - 4)
+  tooltip.style.top = `${Math.max(4, top)}px`
+  tooltip.style.left = `${Math.max(4, left)}px`
+}
+
+function hideTip() {
+  tooltip.classList.remove('on')
+}
+
+document.addEventListener('mouseover', (e) => {
+  const chip = e.target.closest?.('[data-tip]')
+  if (chip) showTip(chip)
+  else hideTip()
+})
+document.addEventListener('focusin', (e) => (e.target.closest?.('[data-tip]') ? showTip(e.target.closest('[data-tip]')) : hideTip()))
+document.addEventListener('focusout', hideTip)
+document.addEventListener('scroll', hideTip, true)
 
 // Esc closes the full-screen image.
 document.addEventListener('keydown', (e) => {

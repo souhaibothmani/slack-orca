@@ -160,10 +160,28 @@ if (!(await get('__read')).includes('C2')) fail('conversation not marked read')
 
 // Who reacted shows on hover; every standard emoji in the text is drawn.
 await page.hover('.reaction.mine')
-const tip = await page.locator('.reaction.mine .tip').textContent()
-if (!(await page.isVisible('.reaction.mine .tip'))) fail('who-reacted tooltip not shown on hover')
+const tip = await page.locator('.tooltip .tip-text').textContent()
+if (!(await page.isVisible('.tooltip'))) fail('who-reacted tooltip not shown on hover')
+// Inside the panel, never cut by the scrolling chat.
+const box = await page.locator('.tooltip').boundingBox()
+if (box.x < 0 || box.y < 0 || box.x + box.width > 380) fail('tooltip outside the panel: ' + JSON.stringify(box))
 if (!tip.endsWith('you and Robin Vale reacted with :+1:')) fail('reaction tooltip: ' + tip)
 await snap('4d-who-reacted')
+await page.mouse.move(5, 300)
+if (await page.isVisible('.tooltip')) fail('tooltip stays after the pointer left')
+// A reaction at the very top of the chat: the tooltip stays whole (above over the header, or below).
+await page.locator('.reaction.mine').evaluate((el) => {
+  const body = el.closest('[data-k="body"]')
+  body.scrollTop += el.getBoundingClientRect().top - body.getBoundingClientRect().top - 2
+})
+await page.hover('.reaction.mine')
+const chipBox = await page.locator('.reaction.mine').boundingBox()
+const below = await page.locator('.tooltip').boundingBox()
+if (!(await page.isVisible('.tooltip')) || below.y < 0 || below.y + below.height > 760 || below.x + below.width > 380) fail('tooltip at the top is cut: ' + JSON.stringify(below))
+// It never covers the chip it describes.
+if (below.y < chipBox.y + chipBox.height && below.y + below.height > chipBox.y) fail('tooltip covers its chip')
+await snap('4e-tip-below')
+await page.mouse.move(5, 300)
 const thanks = await page.locator('.msg', { hasText: 'Thanks!' }).locator('.text').textContent()
 if (!thanks.includes('✈️') || !thanks.includes('👋🏼')) fail('emoji in text: ' + thanks)
 

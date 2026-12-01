@@ -1653,19 +1653,12 @@ body.dragging .drop-zone {
   opacity: 0.55;
 }
 
-/* ---------- who reacted: a tooltip the panel draws itself ---------- */
+/* ---------- who reacted: one tooltip the panel draws, outside the scrolling chat ---------- */
 
-.reaction {
-  position: relative;
-}
-
-.reaction .tip {
-  position: absolute;
-  bottom: calc(100% + 6px);
-  left: 0;
-  z-index: 30;
+.tooltip {
+  position: fixed;
+  z-index: 60;
   display: none;
-  width: max-content;
   max-width: 240px;
   padding: 6px 8px;
   border: 1px solid var(--line);
@@ -1677,12 +1670,10 @@ body.dragging .drop-zone {
   font-weight: 500;
   line-height: 1.35;
   text-align: center;
-  white-space: normal;
   pointer-events: none;
 }
 
-.reaction:hover .tip,
-.reaction:focus-visible .tip {
+.tooltip.on {
   display: block;
 }
 
