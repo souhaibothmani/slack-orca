@@ -1617,6 +1617,14 @@ a.slink svg {
 /* ---------- drag a file onto a chat ---------- */
 
 .drop-zone {
+  display: none !important;
+}
+
+body.dragging .drop-zone {
+  display: flex !important;
+}
+
+.drop-zone {
   position: fixed;
   inset: 8px;
   z-index: 40;

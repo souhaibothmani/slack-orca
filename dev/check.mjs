@@ -219,9 +219,13 @@ const dt = await page.evaluateHandle(() => {
   d.items.add(new File([new Uint8Array(2048)], 'dropped.png', { type: 'image/png' }))
   return d
 })
-await page.dispatchEvent('[data-k="body"]', 'dragenter', { dataTransfer: dt })
-await page.waitForSelector('.drop-zone')
+await page.dispatchEvent('[data-k="body"]', 'dragover', { dataTransfer: dt })
+await page.waitForSelector('.drop-zone', { state: 'visible' })
 await snap('7b-drop')
+// A drag that leaves without a drop: the overlay goes away on its own.
+await page.waitForTimeout(300)
+if (await page.isVisible('.drop-zone')) fail('drop frame stuck after the drag stopped')
+await page.dispatchEvent('[data-k="body"]', 'dragover', { dataTransfer: dt })
 await page.dispatchEvent('[data-k="body"]', 'drop', { dataTransfer: dt })
 await page.waitForSelector('.chip >> text=dropped.png')
 if (await page.isVisible('.drop-zone')) fail('drop frame still shown after the drop')
