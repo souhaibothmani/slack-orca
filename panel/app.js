@@ -180,12 +180,13 @@ let favWrites = Promise.resolve()
 
 function toggleFavorite(e, channel) {
   e.stopPropagation()
-  favWrites = favWrites.then(() => writeFavorite(channel))
+  const teamId = S.nav.team
+  // An unexpected error never stops the writes after it.
+  favWrites = favWrites.then(() => writeFavorite(teamId, channel)).catch(() => undefined)
   return favWrites
 }
 
-async function writeFavorite(channel) {
-  const teamId = S.nav.team
+async function writeFavorite(teamId, channel) {
   const was = favoritesOf(teamId).includes(channel)
   const flip = (all) => {
     const list = Array.isArray(all[teamId]) ? all[teamId] : []
