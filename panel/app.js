@@ -355,7 +355,8 @@ function othersUnread() {
 
 /** Read in the plugin and in Slack, once per newer message, only while someone can see it. */
 function markConvRead(conv) {
-  const last = conv.messages[conv.messages.length - 1]
+  // A "sending" stand-in has a made-up ts: never a read mark.
+  const last = [...conv.messages].reverse().find((m) => !m.pending)
   if (!last || document.visibilityState !== 'visible') return
   if (conv.marked && cmpTs(last.ts, conv.marked) <= 0) return
   conv.marked = last.ts
@@ -366,7 +367,7 @@ function markConvRead(conv) {
 }
 
 function markThreadRead(thread) {
-  const last = thread.messages[thread.messages.length - 1]
+  const last = [...thread.messages].reverse().find((m) => !m.pending)
   if (!last || document.visibilityState !== 'visible') return
   if (thread.marked && cmpTs(last.ts, thread.marked) <= 0) return
   thread.marked = last.ts
@@ -667,6 +668,15 @@ function keepLocal(key, message, startedAt) {
   sentLocal.set(key, [...(sentLocal.get(key) ?? []), { message, startedAt, at: Date.now() }])
 }
 
+/** An edited or deleted message: its local copy must not come back. */
+function forgetLocal(ts) {
+  for (const [key, list] of sentLocal) {
+    const rest = list.filter((p) => p.message.ts !== ts)
+    if (rest.length) sentLocal.set(key, rest)
+    else sentLocal.delete(key)
+  }
+}
+
 /** Adds the local messages Slack does not list yet; drops those it lists, or that are too old. */
 function withLocal(key, messages) {
   const self = ctx().selfId
@@ -702,9 +712,12 @@ async function send() {
     if (!answer) return
     // Shown at once: the message Slack answered with, or for files a "Sending…" stand-in.
     const startedAt = Math.floor(Date.now() / 1000)
+    const shown = (threadTs ? S.thread : S.conv)?.messages.filter((m) => !m.pending) ?? []
+    const newest = shown[shown.length - 1]?.ts ?? `${startedAt}.000000`
     const local = files.length
       ? {
-          ts: `${startedAt}.999999`,
+          // Just after the newest real message, unique per upload: never a clock time.
+          ts: `${newest.split('.')[0]}.${String(Math.min(999999, Number(newest.split('.')[1] ?? 0) + 1 + (sentLocal.get(key)?.length ?? 0))).padStart(6, '0')}`,
           user: ctx().selfId,
           botName: null,
           text: text,
@@ -736,9 +749,11 @@ async function send() {
     render()
     // Slack lists a new message after a moment (a file later): ask again a little after.
     const refresh = () => (threadTs ? refreshThread(true) : refreshConv(true))
-    setTimeout(refresh, 1500)
-    setTimeout(refresh, 4000)
-    if (files.length) setTimeout(refresh, 8000)
+    // Only while that chat is still the one on screen.
+    const later = () => (S.nav.screen === 'conv' || S.nav.screen === 'thread') && draftKey() === key && refresh()
+    setTimeout(later, 1500)
+    setTimeout(later, 4000)
+    if (files.length) setTimeout(later, 8000)
     await refresh()
   } finally {
     S.sending = false
@@ -801,6 +816,7 @@ async function saveEdit() {
   if (tooLong(text)) return
   const answer = await run(() => request('message.edit', { teamId, channel, ts: e.ts, text }))
   if (!answer) return
+  forgetLocal(e.ts)
   S.editing = null
   if (S.nav.screen === 'thread') await refreshThread(true)
   else await refreshConv(true)
@@ -809,6 +825,7 @@ async function saveEdit() {
 async function remove(m) {
   const [teamId, channel] = S.conv.key.split(':')
   const answer = await run(() => request('message.delete', { teamId, channel, ts: m.ts }))
+  if (answer) forgetLocal(m.ts)
   S.confirmDelete = null
   if (!answer) return render()
   if (S.nav.screen === 'thread') {

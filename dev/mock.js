@@ -104,6 +104,7 @@ const answers = {
   'activity.get': ({ teamId }) => ({ activity: activity[teamId] ?? null, totals }),
   'conv.read': (p) => {
     window.__read = (window.__read || []).concat([p.channel])
+    window.__readTs = (window.__readTs || []).concat([p.ts])
     if (activity.T1) activity.T1.convs = activity.T1.convs.filter((x) => x.channel !== p.channel)
     return { ok: true }
   },
