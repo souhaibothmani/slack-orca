@@ -8,6 +8,9 @@ import {
   cmpTs,
   convTitle,
   firstUnread,
+  cleanUrl,
+  linkToken,
+  toggleWrap,
   searchEmoji,
   whoReacted,
   dayLabel,
@@ -83,6 +86,10 @@ const ICONS = {
   clip: '<path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/>',
   smile: '<circle cx="12" cy="12" r="10"/><path d="M8 14s1.5 2 4 2 4-2 4-2"/><path d="M9 9h.01"/><path d="M15 9h.01"/>',
   right: '<path d="m9 18 6-6-6-6"/>',
+  bold: '<path d="M6 12h9a4 4 0 0 1 0 8H7a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h7a4 4 0 0 1 0 8"/>',
+  italic: '<line x1="19" x2="10" y1="4" y2="4"/><line x1="14" x2="5" y1="20" y2="20"/><line x1="15" x2="9" y1="4" y2="20"/>',
+  strike: '<path d="M16 4H9a3 3 0 0 0-2.83 4"/><path d="M14 12a4 4 0 0 1 0 8H6"/><line x1="4" x2="20" y1="12" y2="12"/>',
+  code: '<polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/>',
   link: '<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>',
   star: '<path d="M11.525 2.295a.53.53 0 0 1 .95 0l2.31 4.679a2.123 2.123 0 0 0 1.595 1.16l5.166.756a.53.53 0 0 1 .294.904l-3.736 3.638a2.123 2.123 0 0 0-.611 1.878l.882 5.14a.53.53 0 0 1-.771.56l-4.618-2.428a2.122 2.122 0 0 0-1.973 0L6.396 21.01a.53.53 0 0 1-.77-.56l.881-5.139a2.122 2.122 0 0 0-.611-1.879L2.16 9.795a.53.53 0 0 1 .294-.906l5.165-.755a2.122 2.122 0 0 0 1.597-1.16z"/>',
   checks: '<path d="M18 6 7 17l-5-5"/><path d="m22 10-7.5 7.5L13 16"/>',
@@ -161,6 +168,8 @@ const S = {
   copied: null,
   /** After "Copy link": { ok } or, when the clipboard is blocked, { ok: false, url } to copy by hand. */
   linkCopied: null,
+  /** The URL field of "Link": { field, start, end, url }. */
+  linkFor: null,
   menu: false,
   pending: 0,
   error: null,
@@ -1318,7 +1327,7 @@ function editor() {
           updatePick(ev.target, 'edit')
         },
         onkeydown: (ev) => {
-          if (pickKey(ev, 'edit')) return
+          if (pickKey(ev, 'edit') || formatKey(ev, 'edit')) return
           if (ev.key === 'Escape') {
             S.editing = null
             render()
@@ -1415,6 +1424,132 @@ function messageList(messages, opts, newFrom = null) {
   return out
 }
 
+// ---------- formatting: bold, italic, strike, code, link ----------
+
+const MARKS = { bold: '*', italic: '_', strike: '~', code: '`' }
+
+function fieldEl(field) {
+  return root.querySelector(`[data-k="${CSS.escape(field)}"]`)
+}
+
+/** Applies a new text and selection to a composer or edit field and its state. */
+function setField(field, el, next) {
+  const state = holder(field)
+  el.value = next.value
+  if (state) state.text = next.value
+  el.focus()
+  el.setSelectionRange(next.start, next.end)
+  autoGrow(el)
+  render()
+}
+
+function applyMark(field, kind) {
+  const el = fieldEl(field)
+  if (!el) return
+  setField(field, el, toggleWrap(el.value, el.selectionStart ?? el.value.length, el.selectionEnd ?? el.value.length, MARKS[kind]))
+}
+
+/** Opens the small URL field for a link on the selected text (or on the URL itself). */
+function startLink(field) {
+  const el = fieldEl(field)
+  if (!el) return
+  S.linkFor = { field, start: el.selectionStart ?? el.value.length, end: el.selectionEnd ?? el.value.length, url: '' }
+  render()
+  fieldEl('link-url')?.focus()
+}
+
+function addLink() {
+  const l = S.linkFor
+  if (!l) return
+  const url = cleanUrl(l.url)
+  if (!url) {
+    S.error = 'Write a web address (https://…) or an email (mailto:…).'
+    return render()
+  }
+  const el = fieldEl(l.field)
+  const state = holder(l.field)
+  S.linkFor = null
+  if (!el || !state) return render()
+  const value = el.value
+  const label = value.slice(l.start, l.end).trim() || url
+  const before = value.slice(0, l.start)
+  const next = before + label + value.slice(l.end)
+  state.tokens = [...state.tokens, linkToken(before, label, url)]
+  setField(l.field, el, { value: next, start: l.start + label.length, end: l.start + label.length })
+}
+
+function cancelLink() {
+  const field = S.linkFor?.field
+  S.linkFor = null
+  render()
+  if (field) fieldEl(field)?.focus()
+}
+
+/** Slack's shortcuts; true when the key was a format key. Option+Enter adds a line, as Shift+Enter. */
+function formatKey(e, field) {
+  if (e.key === 'Enter' && e.altKey && !e.isComposing) {
+    e.preventDefault()
+    const el = e.target
+    const a = el.selectionStart ?? el.value.length
+    setField(field, el, { value: el.value.slice(0, a) + '\n' + el.value.slice(el.selectionEnd ?? a), start: a + 1, end: a + 1 })
+    return true
+  }
+  const mod = e.metaKey || e.ctrlKey
+  if (!mod) return false
+  const k = e.key.toLowerCase()
+  const kind = !e.shiftKey && k === 'b' ? 'bold' : !e.shiftKey && k === 'i' ? 'italic' : e.shiftKey && k === 'x' ? 'strike' : e.shiftKey && k === 'c' ? 'code' : null
+  if (kind) {
+    e.preventDefault()
+    applyMark(field, kind)
+    return true
+  }
+  if (e.shiftKey && k === 'u') {
+    e.preventDefault()
+    startLink(field)
+    return true
+  }
+  return false
+}
+
+function formatBar(field) {
+  const tool = (name, label, onclick) =>
+    // mousedown: the text field keeps its selection and focus.
+    h('button', { class: 'fmt', title: label, 'aria-label': label, onmousedown: (e) => e.preventDefault(), onclick }, icon(name))
+  return h(
+    'div',
+    { class: 'format-bar' },
+    tool('bold', 'Bold (Cmd+B)', () => applyMark(field, 'bold')),
+    tool('italic', 'Italic (Cmd+I)', () => applyMark(field, 'italic')),
+    tool('strike', 'Strikethrough (Cmd+Shift+X)', () => applyMark(field, 'strike')),
+    tool('code', 'Code (Cmd+Shift+C)', () => applyMark(field, 'code')),
+    h('span', { class: 'fmt-sep' }),
+    tool('link', 'Link (Cmd+Shift+U)', () => startLink(field)),
+    S.linkFor?.field === field
+      ? h(
+          'span',
+          { class: 'link-row' },
+          h('input', {
+            class: 'field small',
+            key: 'link-url',
+            keep: true,
+            value: S.linkFor.url,
+            placeholder: 'https://…',
+            'aria-label': 'Link address',
+            oninput: (e) => S.linkFor && (S.linkFor.url = e.target.value),
+            onkeydown: (e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault()
+                addLink()
+              } else if (e.key === 'Escape') cancelLink()
+            }
+          }),
+          h('button', { class: 'btn primary', onclick: addLink }, 'Add'),
+          h('button', { class: 'icon-btn', title: 'Cancel', 'aria-label': 'Cancel link', onclick: cancelLink }, icon('x'))
+        )
+      : null
+  )
+}
+
 function composer(placeholder, extra) {
   const key = draftKey()
   const field = 'compose:' + key
@@ -1448,6 +1583,7 @@ function composer(placeholder, extra) {
           )
         )
       : null,
+    formatBar(field),
     h(
       'div',
       { class: 'compose-wrap' },
@@ -1468,7 +1604,7 @@ function composer(placeholder, extra) {
           updatePick(e.target, field)
         },
         onkeydown: (e) => {
-          if (pickKey(e, field)) return
+          if (pickKey(e, field) || formatKey(e, field)) return
           if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
             e.preventDefault()
             void send()
@@ -1491,7 +1627,7 @@ function composer(placeholder, extra) {
         icon('send', S.sending ? 'spin' : '')
       )
     ),
-    h('div', { class: 'hint' }, extra ?? null, h('span', { class: 'grow' }), S.sending && files.length ? 'Uploading…' : 'Shift+Enter for a new line')
+    h('div', { class: 'hint' }, extra ?? null, h('span', { class: 'grow' }), S.sending && files.length ? 'Uploading…' : 'Shift+Enter or Option+Enter for a new line')
   )
 }
 

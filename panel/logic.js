@@ -544,3 +544,38 @@ export function firstUnread(messages, lastRead, selfId) {
   const m = messages.find((x) => cmpTs(x.ts, lastRead) > 0 && x.user !== selfId && !SYSTEM.has(x.subtype))
   return m ? m.ts : null
 }
+
+// ---------- formatting in the composer ----------
+
+/**
+ * Wraps the selection in a Slack format mark (* bold, _ italic, ~ strike, ` code), or takes the
+ * mark away when the selection already has it. With nothing selected: two marks, caret between.
+ * Answers the new text and selection.
+ */
+export function toggleWrap(value, start, end, mark) {
+  const text = String(value)
+  const m = mark.length
+  if (start === end) return { value: text.slice(0, start) + mark + mark + text.slice(end), start: start + m, end: start + m }
+  const inside = text.slice(start, end)
+  if (inside.length > 2 * m && inside.startsWith(mark) && inside.endsWith(mark))
+    return { value: text.slice(0, start) + inside.slice(m, -m) + text.slice(end), start, end: end - 2 * m }
+  if (text.slice(start - m, start) === mark && text.slice(end, end + m) === mark)
+    return { value: text.slice(0, start - m) + inside + text.slice(end + m), start: start - m, end: end - m }
+  return { value: text.slice(0, start) + mark + inside + mark + text.slice(end), start: start + m, end: end + m }
+}
+
+/** A URL Slack can link: http, https or mailto, written without spaces; "www.x" gets https. */
+export function cleanUrl(raw) {
+  const url = String(raw ?? '').trim()
+  if (!url || /\s/.test(url)) return null
+  const full = /^[a-z][a-z0-9+.-]*:/i.test(url) ? url : `https://${url}`
+  return safeUrl(full) ? full.replace(/[<>|]/g, (c) => encodeURIComponent(c)) : null
+}
+
+/**
+ * The composer token for a link: `label` shown in the text, sent as <url|label>. `before` is the
+ * text before the label, so the link stays on this occurrence of the label (see encode).
+ */
+export function linkToken(before, label, url) {
+  return { label, token: `<${url}|${escapeSlack(label)}>`, once: true, nth: count(before, label) }
+}

@@ -260,3 +260,21 @@ test('who reacted: names, you, and the ones Slack did not list', () => {
   const toggled = L.toggleReaction([{ name: '+1', count: 1, mine: false, users: ['U2'] }], '+1', 'U1')
   assert.deepEqual(toggled[0].users, ['U2', 'U1'])
 })
+
+test('toggleWrap: wrap, unwrap, empty selection', () => {
+  assert.deepEqual(L.toggleWrap('make this bold', 5, 9, '*'), { value: 'make *this* bold', start: 6, end: 10 })
+  assert.deepEqual(L.toggleWrap('make *this* bold', 6, 10, '*'), { value: 'make this bold', start: 5, end: 9 })
+  assert.deepEqual(L.toggleWrap('make *this* bold', 5, 11, '*'), { value: 'make this bold', start: 5, end: 9 })
+  assert.deepEqual(L.toggleWrap('ab', 1, 1, '_'), { value: 'a__b', start: 2, end: 2 })
+})
+
+test('links: a URL Slack can use, and the token that keeps it on its word', () => {
+  assert.equal(L.cleanUrl('www.acme.io/x'), 'https://www.acme.io/x')
+  assert.equal(L.cleanUrl('https://a.io/?q=a|b'), 'https://a.io/?q=a%7Cb')
+  assert.equal(L.cleanUrl('javascript:alert(1)'), null)
+  assert.equal(L.cleanUrl('has space'), null)
+  const text = 'see the doc and the doc'
+  const t = L.linkToken('see the doc and the ', 'doc', 'https://a.io')
+  assert.equal(L.encode(text, [t]), 'see the doc and the <https://a.io|doc>')
+  assert.equal(L.encode('a <b> link', [L.linkToken('a ', '<b>', 'https://a.io')]), 'a <https://a.io|&lt;b&gt;> link')
+})

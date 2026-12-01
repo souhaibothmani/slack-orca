@@ -1687,3 +1687,59 @@ body.dragging .drop-zone {
 .msg:has(.reaction:hover) .actions {
   display: none;
 }
+
+/* ---------- formatting bar ---------- */
+
+.format-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px;
+  padding: 0 2px 4px;
+}
+
+.fmt {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 24px;
+  border-radius: 5px;
+  color: var(--muted);
+}
+
+.fmt:hover {
+  background: var(--hover);
+  color: var(--fg);
+}
+
+.fmt svg {
+  width: 15px;
+  height: 15px;
+}
+
+.fmt-sep {
+  width: 1px;
+  height: 16px;
+  margin: 0 4px;
+  background: var(--line);
+}
+
+.link-row {
+  display: inline-flex;
+  flex: 1;
+  min-width: 180px;
+  align-items: center;
+  gap: 4px;
+  margin-left: 4px;
+}
+
+.link-row .field {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+}
+
+.link-row .btn {
+  height: 28px;
+}
