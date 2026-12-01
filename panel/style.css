@@ -1613,3 +1613,28 @@ a.slink svg {
   margin-right: 3px;
   vertical-align: -2px;
 }
+
+/* ---------- drag a file onto a chat ---------- */
+
+.drop-zone {
+  position: fixed;
+  inset: 8px;
+  z-index: 40;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  border: 2px dashed var(--mention-fg);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--bg) 82%, transparent);
+  color: var(--mention-fg);
+  font-size: 15px;
+  font-weight: 700;
+  pointer-events: none;
+}
+
+.drop-zone svg {
+  width: 28px;
+  height: 28px;
+}

@@ -213,6 +213,20 @@ if ((await page.inputValue(compose)) !== '') fail('composer not cleared after se
 if ((await focused()) !== 'Message') fail('composer lost focus after send')
 if (!(await page.isVisible('.msg >> text=line two'))) fail('sent message not shown')
 
+// Drag a screenshot onto the chat: the drop frame shows, the file becomes an attachment.
+const dt = await page.evaluateHandle(() => {
+  const d = new DataTransfer()
+  d.items.add(new File([new Uint8Array(2048)], 'dropped.png', { type: 'image/png' }))
+  return d
+})
+await page.dispatchEvent('[data-k="body"]', 'dragenter', { dataTransfer: dt })
+await page.waitForSelector('.drop-zone')
+await snap('7b-drop')
+await page.dispatchEvent('[data-k="body"]', 'drop', { dataTransfer: dt })
+await page.waitForSelector('.chip >> text=dropped.png')
+if (await page.isVisible('.drop-zone')) fail('drop frame still shown after the drop')
+await page.click('[aria-label="Remove dropped.png"]')
+
 // Attach a file: a chip, then one upload with the comment.
 await page.setInputFiles('.composer input[type=file]', { name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('hello file') })
 // A pasted-size screenshot (300 KB) goes in several small pieces.

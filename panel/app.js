@@ -1834,6 +1834,7 @@ function render() {
     fresh.replaceWith(old)
   }
   root.replaceChildren(next)
+  if (S.dragging && inChat()) root.append(h('div', { class: 'drop-zone', 'aria-hidden': 'true' }, icon('clip'), h('span', {}, 'Drop to attach')))
   const box = lightbox()
   if (box) {
     next.inert = true
@@ -1862,6 +1863,43 @@ function render() {
     }
   }
 }
+
+// Drag a screenshot or a file onto a chat: it becomes an attachment, as the paperclip does.
+const inChat = () => S.nav.screen === 'conv' || S.nav.screen === 'thread'
+const hasFiles = (e) => [...(e.dataTransfer?.types ?? [])].includes('Files')
+let dragDepth = 0
+document.addEventListener('dragenter', (e) => {
+  if (!inChat() || !hasFiles(e)) return
+  e.preventDefault()
+  dragDepth += 1
+  if (!S.dragging) {
+    S.dragging = true
+    render()
+  }
+})
+document.addEventListener('dragover', (e) => {
+  if (!inChat() || !hasFiles(e)) return
+  // Without this the browser opens the file instead of letting it drop here.
+  e.preventDefault()
+  if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy'
+})
+document.addEventListener('dragleave', () => {
+  dragDepth = Math.max(0, dragDepth - 1)
+  if (dragDepth === 0 && S.dragging) {
+    S.dragging = false
+    render()
+  }
+})
+document.addEventListener('drop', (e) => {
+  if (!inChat() || !hasFiles(e)) return
+  e.preventDefault()
+  dragDepth = 0
+  S.dragging = false
+  const files = e.dataTransfer?.files
+  if (files && files.length) addFiles(draftKey(), files)
+  else render()
+  root.querySelector(`[data-k="${CSS.escape('compose:' + draftKey())}"]`)?.focus()
+})
 
 // Esc closes the full-screen image.
 document.addEventListener('keydown', (e) => {
