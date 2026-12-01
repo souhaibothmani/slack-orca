@@ -1506,32 +1506,25 @@ img.avatar {
   color: #ccc;
 }
 
-/* ---------- "New messages" line ---------- */
+/* ---------- "New" line, as Slack draws it: thin red rule, label at the right end ---------- */
 
 .new-line {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin: 10px 12px 4px;
-  color: #e01e5a;
-  font-size: 11px;
-  font-weight: 700;
-}
-
-.new-line::before {
-  content: '';
-  flex: 1;
-  border-top: 1px solid #e01e5a;
+  position: relative;
+  height: 1px;
+  margin: 14px 12px 8px;
+  background: #e5533d;
 }
 
 .new-line span {
-  order: 2;
-}
-
-.new-line::after {
-  content: '';
-  order: 1;
-  width: 0;
+  position: absolute;
+  right: 0;
+  top: -8px;
+  padding-left: 6px;
+  background: var(--bg);
+  color: #e5533d;
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 16px;
 }
 
 /* ---------- copy link ---------- */
@@ -1576,4 +1569,47 @@ img.avatar {
 .replies-link svg {
   width: 13px;
   height: 13px;
+}
+
+/* ---------- a line between the home sections ---------- */
+
+.body > .section,
+.body > .section.fold {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+  border-radius: 0;
+}
+
+.body > .filter + .section,
+.body > .filter + .section.fold {
+  margin-top: 4px;
+  padding-top: 4px;
+  border-top: 0;
+}
+
+.section.fold:hover {
+  border-radius: 0;
+}
+
+/* ---------- links in blue, as Slack ---------- */
+
+a.slink {
+  display: inline;
+  padding: 0 3px;
+  border-radius: 3px;
+  background: var(--mention);
+  color: var(--mention-fg);
+  overflow-wrap: anywhere;
+}
+
+a.slink:hover {
+  text-decoration: underline;
+}
+
+a.slink svg {
+  width: 13px;
+  height: 13px;
+  margin-right: 3px;
+  vertical-align: -2px;
 }

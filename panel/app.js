@@ -274,6 +274,8 @@ function sendFocus() {
 }
 
 function go(nav) {
+  // The copy-by-hand link belongs to the screen it came from.
+  if (nav.team !== S.nav.team || nav.screen === 'home') S.linkCopied = null
   S.nav = nav
   queueMicrotask(sendFocus)
   S.menu = false
@@ -894,7 +896,10 @@ function errorBanner() {
 /** "Link copied", or the link selected in a field when Orca blocks the clipboard. */
 let copiedTimer = null
 async function copyLink(url) {
-  if (!url) return
+  if (!url) {
+    S.error = 'No Slack link for this workspace.'
+    return render()
+  }
   let done = false
   try {
     await navigator.clipboard.writeText(url)
@@ -919,7 +924,15 @@ function copiedNote() {
     'div',
     { class: 'banner ok' },
     icon('link'),
-    h('input', { class: 'field small copied-link', key: 'copied-link', keep: true, readonly: true, value: c.url, 'aria-label': 'Slack link' }),
+    h('input', {
+      class: 'field small copied-link',
+      key: 'copied-link',
+      keep: true,
+      readonly: true,
+      value: c.url,
+      'aria-label': 'Slack link',
+      onkeydown: (e) => e.key === 'Escape' && ((S.linkCopied = null), render())
+    }),
     h('button', { class: 'icon-btn', title: 'Close', 'aria-label': 'Close link', onclick: () => ((S.linkCopied = null), render()) }, icon('x'))
   )
 }
@@ -1015,7 +1028,7 @@ function inlineNodes(nodes) {
     if (n.t === 'user' || n.t === 'special') return h('span', { class: `mention${n.me ? ' me' : ''}` }, n.label)
     if (n.t === 'channel')
       return h('button', { class: 'mention link', onclick: () => convOf(n.id) && openConv(n.id) }, n.label)
-    if (n.t === 'link') return h('a', { href: '#', title: n.url, onclick: (e) => (e.preventDefault(), open(n.url)) }, n.label)
+    if (n.t === 'link') return h('a', { class: 'slink', href: '#', title: n.url, onclick: (e) => (e.preventDefault(), open(n.url)) }, icon('link'), n.label)
     return ''
   })
 }
@@ -1316,7 +1329,7 @@ function messageList(messages, opts, newFrom = null) {
   for (const m of messages) {
     if (!prev || !sameDay(prev.ts, m.ts)) out.push(h('div', { class: 'day' }, h('span', {}, dayLabel(m.ts))))
     const isNew = newFrom && m.ts === newFrom
-    if (isNew) out.push(h('div', { class: 'new-line', key: 'new-line' }, h('span', {}, opts?.newAbove ? 'New messages (more above)' : 'New messages')))
+    if (isNew) out.push(h('div', { class: 'new-line', key: 'new-line' }, h('span', {}, opts?.newAbove ? 'New (more above)' : 'New')))
     // After the line, the author shows again, as in Slack.
     out.push(message(m, prev && !isNew && sameDay(prev.ts, m.ts) ? prev : null, opts))
     prev = m
