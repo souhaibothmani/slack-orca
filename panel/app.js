@@ -177,8 +177,20 @@ const ws = () => S.workspaces?.find((w) => w.teamId === S.nav.team) ?? null
 const ctx = () => indexTeam(team(), S.extra.get(S.nav.team) ?? [])
 const convOf = (id) => team()?.convs.find((c) => c.id === id) ?? null
 
+/** The chat a person can see right now, so the worker skips its desktop notifications. */
+let lastFocus = ''
+function sendFocus() {
+  const visible = document.visibilityState === 'visible'
+  const channel = visible && (S.nav.screen === 'conv' || S.nav.screen === 'thread') ? S.nav.channel ?? null : null
+  const key = `${S.nav.team}:${channel}`
+  if (key === lastFocus || !S.nav.team) return
+  lastFocus = key
+  void request('conv.focus', { teamId: S.nav.team, channel }).catch(() => undefined)
+}
+
 function go(nav) {
   S.nav = nav
+  queueMicrotask(sendFocus)
   S.menu = false
   S.pick = null
   S.editing = null
@@ -354,6 +366,8 @@ const convKey = (channel) => `${S.nav.team}:${channel}`
 async function openConv(channel) {
   const key = convKey(channel)
   if (S.conv?.key !== key) S.conv = { key, channel, messages: [], hasMore: false, loaded: false }
+  // Opening it again reads it again (an earlier mark may not have reached Slack).
+  else S.conv.marked = null
   S.thread = null
   S.scroll = 'bottom'
   go({ screen: 'conv', team: S.nav.team, channel })
@@ -470,6 +484,11 @@ function addFiles(key, list) {
     S.error = `${big.name} supera 20 MB: aprilo in Slack per inviarlo.`
     return render()
   }
+  const empty = files.find((f) => f.size === 0)
+  if (empty) {
+    S.error = `${empty.name || 'Il file'} è vuoto.`
+    return render()
+  }
   const now = attached(key)
   S.attach.set(key, [...now, ...files.map((file) => ({ id: crypto.randomUUID(), file }))].slice(0, 10))
   render()
@@ -489,7 +508,9 @@ function base64(bytes) {
 /** Each file goes to the worker in pieces (a request is capped), then one call sends them all. */
 async function uploadAll(teamId, channel, threadTs, text, list) {
   const files = []
-  for (const { id, file } of list) {
+  for (const { file } of list) {
+    // A new id on every attempt: a retry after a timeout never mixes with the pieces of the first.
+    const id = crypto.randomUUID()
     const bytes = new Uint8Array(await file.arrayBuffer())
     for (let i = 0, n = 0; i < bytes.length; i += CHUNK_BYTES, n++)
       await request('upload.chunk', { uploadId: id, index: n, data: base64(bytes.subarray(i, i + CHUNK_BYTES)) })
@@ -549,13 +570,22 @@ async function react(m, name) {
   }
 }
 
+/** At most this many thumbnails stay in memory; the oldest goes first. */
+const THUMBS_KEPT = 60
+
+function keepThumb(url, value) {
+  S.thumbs.delete(url)
+  S.thumbs.set(url, value)
+  while (S.thumbs.size > THUMBS_KEPT) S.thumbs.delete(S.thumbs.keys().next().value)
+}
+
 function loadThumb(url) {
   if (S.thumbs.has(url)) return
-  S.thumbs.set(url, 'loading')
+  keepThumb(url, 'loading')
   const teamId = S.nav.team
   request('file.thumb', { teamId, url })
-    .then((a) => S.thumbs.set(url, a.dataUrl))
-    .catch(() => S.thumbs.set(url, 'error'))
+    .then((a) => keepThumb(url, a.dataUrl))
+    .catch(() => keepThumb(url, 'error'))
     .finally(() => render())
 }
 
@@ -821,15 +851,20 @@ function emojiPicker(m) {
     { class: 'popover emoji-pop', onclick: (e) => e.stopPropagation() },
     h('input', {
       class: 'field small',
-      key: 'emoji-q',
+      // One field per message: a kept field keeps its first handlers, so they read the state now.
+      key: `emoji-q-${m.ts}`,
       keep: true,
       value: S.emojiQuery,
       placeholder: 'Cerca emoji',
       'aria-label': 'Cerca emoji',
       oninput: (e) => ((S.emojiQuery = e.target.value), render()),
       onkeydown: (e) => {
-        if (e.key === 'Escape') (S.emojiFor = null), render()
-        if (e.key === 'Enter' && names[0]) react(m, names[0])
+        if (e.key === 'Escape') return (S.emojiFor = null), render()
+        if (e.key !== 'Enter') return
+        const now = S.emojiQuery.trim().toLowerCase()
+        const best = EMOJI_NAMES.find((n) => !now || n.includes(now))
+        const target = [...(S.conv?.messages ?? []), ...(S.thread?.messages ?? [])].find((x) => x.ts === S.emojiFor)
+        if (best && target) react(target, best)
       }
     }),
     h(
@@ -915,8 +950,9 @@ function editor() {
         rows: 1,
         value: e.text,
         'aria-label': 'Modifica messaggio',
+        // The field is kept across edits of different messages: write to the one edited now.
         oninput: (ev) => {
-          e.text = ev.target.value
+          if (S.editing) S.editing.text = ev.target.value
           autoGrow(ev.target)
           updatePick(ev.target, 'edit')
         },
@@ -1402,6 +1438,12 @@ setInterval(async () => {
     polling = false
   }
 }, POLL_MS)
+
+document.addEventListener('visibilitychange', () => {
+  sendFocus()
+  // Back in sight: what is on screen now counts as read.
+  if (document.visibilityState === 'visible' && S.nav.screen === 'conv' && S.conv?.loaded) markConvRead(S.conv)
+})
 
 orca.plugin.on('activity.changed', ({ activity, totals }) => {
   S.activity.set(activity.teamId, activity)

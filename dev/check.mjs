@@ -96,6 +96,15 @@ await page.click('.emoji-grid .emoji >> nth=0')
 await page.waitForTimeout(200)
 const reacts = (await get('__reactions')).map((r) => `${r.name}:${r.on}`)
 if (reacts.join('|') !== '+1:false|tada:true') fail('reactions sent: ' + reacts.join('|'))
+// Enter in the emoji search takes the first match of what is typed now, on this message.
+await page.locator('.msg', { hasText: 'Thanks!' }).hover()
+await page.locator('.msg', { hasText: 'Thanks!' }).locator('.actions [aria-label="Aggiungi reazione"]').click()
+await page.fill('[aria-label="Cerca emoji"]', 'fire')
+await page.keyboard.press('Enter')
+await page.waitForTimeout(200)
+const lastReact = (await get('__reactions')).at(-1)
+if (lastReact?.name !== 'fire' || !lastReact.on) fail('Enter in emoji search: ' + JSON.stringify(lastReact))
+if (!(await get('__focus')).includes('C2')) fail('open chat not told to the worker')
 
 // Profile card: the author opens it, "Messaggio" opens the DM.
 await page.click('.msg button.author >> text=Robin Vale >> nth=0')
@@ -104,8 +113,11 @@ await snap('6-profile')
 await page.click('.profile >> text=Messaggio')
 await page.waitForSelector('.head .title >> text=Robin Vale')
 await back()
+const readsBefore = (await get('__read')).filter((c) => c === 'C2').length
 await page.click('.row >> text=web-dev')
 await page.waitForSelector('text=Thanks!')
+await page.waitForTimeout(200)
+if ((await get('__read')).filter((c) => c === 'C2').length <= readsBefore) fail('reopening a chat did not read it again')
 
 // Composer: @ picker with keys, # channels, @here; the encoded text is what goes to Slack.
 await page.click(compose)

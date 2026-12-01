@@ -25,10 +25,14 @@ screenshot becomes an attachment.
 Every 20 s the worker asks Slack's search (`search.messages`) for the newest messages of every
 connected workspace, and compares them with two read marks: the plugin's own (set when you open a
 chat, and on the first look after install, so old messages do not flood in) and Slack's
-(`last_read`, which Slack gives for DMs). A new DM or mention also shows a desktop notification.
+(`last_read`, which Slack gives for DMs). A new DM or mention also shows a desktop notification,
+except for the chat open in a visible panel.
 
 Limits of this way:
 - Up to about 20–30 s late, and only messages of the last two days.
+- **Thread** knows you are in a thread only from your own replies of those two days (or a mention).
+- Slack gives no read mark for channels: a channel read in Slack's own app stays under **Nuovi**
+  until you open it here or write in it (your own message counts as read, as in Slack).
 - Search returns one message when several are close together, so a count can be lower than Slack's.
 - Your search settings in Slack (excluded channels) also apply here.
 - It runs while Orca's plugin worker runs.

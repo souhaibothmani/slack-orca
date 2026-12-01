@@ -92,6 +92,7 @@ const answers = {
     return { ok: true }
   },
   'thread.read': () => ({ ok: true }),
+  'conv.focus': (p) => ((window.__focus = (window.__focus || []).concat([p.channel])), { ok: true }),
   'conv.open': ({ userId }) => {
     const conv = { id: 'D9', kind: 'dm', name: '', userId }
     teams.T1.convs.push(conv)

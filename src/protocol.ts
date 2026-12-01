@@ -26,6 +26,8 @@ declare module 'orca' {
     'activity.get': { input: { teamId: string }; output: { activity: Activity | null; totals: Record<string, Totals> } }
     /** Read up to `ts`: in the plugin, and in Slack (conversations.mark). */
     'conv.read': { input: { teamId: string; channel: string; ts: string }; output: { ok: true } }
+    /** The chat open in a visible panel (null: none): no desktop notification for it. */
+    'conv.focus': { input: { teamId: string; channel: string | null }; output: { ok: true } }
     'thread.read': { input: { teamId: string; channel: string; threadTs: string; ts: string }; output: { ok: true } }
     /** The DM with a person, opened if it does not exist yet. */
     'conv.open': { input: { teamId: string; userId: string }; output: { conv: Conv } }

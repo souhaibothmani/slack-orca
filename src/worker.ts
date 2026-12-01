@@ -34,7 +34,8 @@ export const SCOPES = [
 export const ACTIVITY_MS = 20_000
 /** Only Slack's own file host ever sees the token (file object docs: "Only send this header to a Slack file host"). */
 const FILE_HOST = /^https:\/\/files\.slack\.com\//
-const THUMB_MAX = 900 * 1024
+/** The answer to the panel is capped at 1 MiB: base64 makes 700 KiB about 950 KB. */
+const THUMB_MAX = 700 * 1024
 const UPLOAD_MAX = 20 * 1024 * 1024
 const CHUNK_MAX = 700_000
 
@@ -61,6 +62,7 @@ async function slack(token: string, method: string, params: Record<string, strin
       method: 'POST',
       headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/x-www-form-urlencoded' },
       body,
+      redirect: 'error',
       signal: AbortSignal.timeout(20_000)
     })
   } catch (error) {
@@ -179,7 +181,16 @@ export function cmpTs(a: string, b: string): number {
 }
 const maxTs = (a: string | undefined, b: string): string => (!a || cmpTs(b, a) > 0 ? b : a)
 
-export type Hit = { channel: string; ts: string; threadTs: string | null; user: string | null; botName: string | null; text: string }
+export type Hit = {
+  channel: string
+  ts: string
+  threadTs: string | null
+  user: string | null
+  botName: string | null
+  text: string
+  /** From the match itself: 'dm' or 'group' (always yours), else null (a channel, maybe not yours). */
+  kind: 'dm' | 'group' | null
+}
 
 /** One search.messages match. Matches carry no thread_ts; a reply's permalink has ?thread_ts=. */
 export function toHit(match: Raw): Hit | null {
@@ -187,13 +198,15 @@ export function toHit(match: Raw): Hit | null {
   if (!isId(channel) || !isTs(match.ts)) return null
   const thread = /[?&]thread_ts=(\d+\.\d+)/.exec(String(match.permalink ?? ''))
   const user = match.user ? String(match.user) : null
+  const kind = match.type === 'im' || match.channel?.is_im ? 'dm' : match.type === 'mpim' || match.channel?.is_mpim ? 'group' : null
   return {
     channel,
     ts: String(match.ts),
     threadTs: thread ? thread[1] : null,
     user,
     botName: user ? null : String(match.username || 'bot'),
-    text: String(match.text ?? '')
+    text: String(match.text ?? ''),
+    kind
   }
 }
 
@@ -246,16 +259,20 @@ export function compute(
   slackRead: Record<string, string>
 ): { convs: ActivityItem[]; threads: ActivityItem[]; alerts: Hit[] } {
   const participated = new Set<string>()
+  /** Your own latest message is a read mark too, as in Slack: you saw what came before it. */
+  const mine = new Map<string, string>()
   for (const h of hits) {
     if (h.user !== selfId) continue
     participated.add(`${h.channel}:${h.threadTs ?? h.ts}`)
+    const key = isReply(h) ? `${h.channel}:${h.threadTs}` : h.channel
+    mine.set(key, maxTs(mine.get(key), h.ts))
   }
   const convs = new Map<string, ActivityItem>()
   const threads = new Map<string, ActivityItem>()
   const notified = new Set(state.notified)
   const alerts: Hit[] = []
   for (const h of hits) {
-    const kind = kinds.get(h.channel)
+    const kind = kinds.get(h.channel) ?? h.kind ?? undefined
     if (!kind || h.user === selfId) continue
     const mention = mentions(h, selfId, kind)
     let into: Map<string, ActivityItem>
@@ -263,11 +280,11 @@ export function compute(
     if (isReply(h)) {
       key = `${h.channel}:${h.threadTs}`
       if (!participated.has(key) && !mention) continue
-      if (cmpTs(h.ts, state.threadSeen[key] ?? '0') <= 0) continue
+      if (cmpTs(h.ts, maxTs(state.threadSeen[key], mine.get(key) ?? '0')) <= 0) continue
       into = threads
     } else {
       key = h.channel
-      const read = maxTs(state.seen[h.channel], slackRead[h.channel] ?? '0')
+      const read = maxTs(maxTs(state.seen[h.channel], slackRead[h.channel] || '0'), mine.get(h.channel) ?? '0')
       if (cmpTs(h.ts, read) <= 0) continue
       into = convs
     }
@@ -332,6 +349,13 @@ function cleanText(text: unknown): string {
 const isTs = (value: unknown): value is string => typeof value === 'string' && /^\d+\.\d+$/.test(value)
 const isId = (value: unknown): value is string => typeof value === 'string' && /^[A-Z0-9]+$/.test(value)
 const isEmoji = (value: unknown): value is string => typeof value === 'string' && /^[a-z0-9_+'-]+(::skin-tone-[2-6])?$/.test(value)
+
+/** Stops the search loop; Orca awaits it before it stops the worker. */
+let stopLoop: (() => void) | null = null
+export function deactivate(): void {
+  stopLoop?.()
+  stopLoop = null
+}
 
 export default function activate(orca: OrcaWorkerApi): void {
   const teams = new Map<string, TeamData>()
@@ -551,6 +575,8 @@ export default function activate(orca: OrcaWorkerApi): void {
   const stateKey = (teamId: string) => `activity.${teamId}`
   /** A disconnected workspace leaves no badge or mark behind. */
   function forget(teamId: string): void {
+    states.delete(teamId)
+    lastTeamReload.delete(teamId)
     lastHits.delete(teamId)
     activities.delete(teamId)
     slackRead.delete(teamId)
@@ -567,14 +593,32 @@ export default function activate(orca: OrcaWorkerApi): void {
   const pausedUntil = new Map<string, number>()
   let polling = false
 
-  async function loadState(teamId: string): Promise<ActivityState> {
-    const raw = (await orca.storage.get(stateKey(teamId))) as unknown as ActivityState | null
-    return raw && typeof raw === 'object' && raw.seen ? { ...emptyState(), ...raw } : emptyState()
+  /**
+   * One state object per workspace, loaded once and changed in place: a read mark set while a
+   * search is running is not overwritten by the search's older copy.
+   */
+  const states = new Map<string, Promise<ActivityState>>()
+  function getState(teamId: string): Promise<ActivityState> {
+    let state = states.get(teamId)
+    if (!state) {
+      state = (async () => {
+        const raw = (await orca.storage.get(stateKey(teamId))) as unknown as ActivityState | null
+        return raw && typeof raw === 'object' && raw.seen ? { ...emptyState(), ...raw } : emptyState()
+      })()
+      states.set(teamId, state)
+      state.catch(() => states.delete(teamId))
+    }
+    return state
   }
 
-  async function saveState(teamId: string, state: ActivityState): Promise<void> {
-    await orca.storage.set(stateKey(teamId), state as unknown as never)
+  async function saveState(teamId: string): Promise<void> {
+    const state = states.get(teamId)
+    if (state) await orca.storage.set(stateKey(teamId), (await state) as unknown as never)
   }
+
+  /** The open chat of a visible panel: no desktop notification for what you are looking at. */
+  let focus: { teamId: string; channel: string; at: number } | null = null
+  const lastTeamReload = new Map<string, number>()
 
   function totals(): Record<string, Totals> {
     const out: Record<string, Totals> = {}
@@ -588,12 +632,13 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   function readMarks(teamId: string): Record<string, string> {
     const out: Record<string, string> = {}
-    for (const [channel, mark] of slackRead.get(teamId) ?? []) out[channel] = mark.ts
+    for (const [channel, mark] of slackRead.get(teamId) ?? []) if (mark.ts) out[channel] = mark.ts
     return out
   }
 
   /** Recomputes from the last search and tells the panels; answers the alerts not shown before. */
-  async function publish(teamId: string, state: ActivityState, error: string | null = null): Promise<Hit[]> {
+  async function publish(teamId: string, error: string | null = null): Promise<Hit[]> {
+    const state = await getState(teamId)
     const team = teams.get(teamId)
     const kinds = new Map((team?.convs ?? []).map((c) => [c.id, c.kind as string]))
     const selfId = selfOf(teamId, await list())
@@ -607,13 +652,19 @@ export default function activate(orca: OrcaWorkerApi): void {
   }
 
   /** Slack's read marks for the conversations with messages newer than the plugin's mark. */
+  /**
+   * Slack's read marks, from conversations.info. Slack documents last_read for DMs only, so only
+   * DMs and group DMs are asked, and an answer without it is kept too (as '') so it is not asked
+   * again on every search.
+   */
   async function refreshReadMarks(teamId: string, key: string, hits: Hit[], state: ActivityState): Promise<void> {
     const marks = slackRead.get(teamId) ?? new Map<string, { ts: string; at: number }>()
     slackRead.set(teamId, marks)
-    const kinds = new Map((teams.get(teamId)?.convs ?? []).map((c) => [c.id, c.kind]))
+    const kinds = new Map((teams.get(teamId)?.convs ?? []).map((c) => [c.id, c.kind as string]))
     const wanted = new Set<string>()
     for (const h of hits) {
-      if (isReply(h) || !kinds.has(h.channel)) continue
+      const kind = kinds.get(h.channel) ?? h.kind
+      if (isReply(h) || (kind !== 'dm' && kind !== 'group')) continue
       if (cmpTs(h.ts, state.seen[h.channel] ?? '0') <= 0) continue
       const mark = marks.get(h.channel)
       if (mark && Date.now() - mark.at < 60_000) continue
@@ -623,8 +674,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       try {
         const info = await slack(key, 'conversations.info', { channel })
         const last = info.channel?.last_read
-        if (isTs(last)) marks.set(channel, { ts: last, at: Date.now() })
-        else marks.delete(channel)
+        marks.set(channel, { ts: isTs(last) ? last : '', at: Date.now() })
       } catch (error) {
         if ((error as Fail).code === 'rate_limited') break
       }
@@ -660,35 +710,52 @@ export default function activate(orca: OrcaWorkerApi): void {
       if ((error as Fail).code === 'rate_limited' || (error as Fail).code === 'not_permitted') throw error
     }
     const second = await run(1)
-    queryForm.set(teamId, second.length || !first.length ? 1 : 0)
+    // Both empty (a quiet morning) proves nothing: try both again next time.
+    if (second.length) queryForm.set(teamId, 1)
     return second.length ? second : first
   }
 
   async function pollTeam(ws: Workspace): Promise<void> {
     const teamId = ws.teamId
     if (Date.now() < (pausedUntil.get(teamId) ?? 0)) return
-    let state = await loadState(teamId)
+    // A disconnect or a new connect while this search runs: drop what it found, write nothing.
+    const started = generation.get(teamId) ?? 0
+    const alive = async () => (generation.get(teamId) ?? 0) === started && (await list()).some((w) => w.teamId === teamId)
     try {
+      const state = await getState(teamId)
       const key = await token(teamId)
-      if (!teams.has(teamId)) await loadTeam(teamId)
+      const team = teams.get(teamId)
+      if (!team || Date.now() - team.loadedAt > CACHE_MS) await reloadTeam(teamId)
       const hits = await search(key, teamId)
+      // A conversation the list does not know (a new DM, a channel you were just added to).
+      const known = new Set((teams.get(teamId)?.convs ?? []).map((c) => c.id))
+      if (hits.some((h) => !known.has(h.channel) && h.kind) && Date.now() - (lastTeamReload.get(teamId) ?? 0) > 120_000) await reloadTeam(teamId)
       await refreshReadMarks(teamId, key, hits, state)
+      if (!(await alive())) return
       lastHits.set(teamId, hits)
       if (!state.baselined) {
-        state = baseline(hits, state, readMarks(teamId))
-        await saveState(teamId, state)
+        Object.assign(state, baseline(hits, state, readMarks(teamId)))
+        await saveState(teamId)
       }
-      const alerts = await publish(teamId, state)
+      const open = focus && focus.teamId === teamId && Date.now() - focus.at < 10 * 60_000 ? focus.channel : null
+      const alerts = await publish(teamId)
       if (alerts.length) {
         state.notified = [...state.notified, ...alerts.map((h) => `${h.channel}:${h.ts}`)].slice(-400)
-        await saveState(teamId, state)
-        await notify(ws, alerts)
+        await saveState(teamId)
+        const shown = alerts.filter((h) => h.channel !== open)
+        if (shown.length) await notify(ws, shown)
       }
     } catch (error) {
+      if (!(await alive().catch(() => false))) return
       const code = (error as Fail).code
       pausedUntil.set(teamId, Date.now() + (code === 'rate_limited' ? 60_000 : code === 'not_permitted' ? 10 * 60_000 : 0))
-      await publish(teamId, state, (error as Error).message)
+      await publish(teamId, (error as Error).message)
     }
+  }
+
+  async function reloadTeam(teamId: string): Promise<void> {
+    lastTeamReload.set(teamId, Date.now())
+    await loadTeam(teamId)
   }
 
   async function notify(ws: Workspace, alerts: Hit[]): Promise<void> {
@@ -722,13 +789,25 @@ export default function activate(orca: OrcaWorkerApi): void {
     polling = true
     try {
       for (const ws of await list()) await pollTeam(ws)
+    } catch (error) {
+      orca.log(`activity search failed: ${(error as Error).message}`)
     } finally {
       polling = false
     }
   }
 
-  setTimeout(() => void pollAll(), 1500)
-  setInterval(() => void pollAll(), ACTIVITY_MS)
+  stopLoop?.()
+  const first = setTimeout(() => void pollAll(), 1500)
+  const loop = setInterval(() => void pollAll(), ACTIVITY_MS)
+  stopLoop = () => {
+    clearTimeout(first)
+    clearInterval(loop)
+  }
+
+  orca.panels.handle('conv.focus', async ({ teamId, channel }) => {
+    focus = isId(teamId) && isId(channel) ? { teamId, channel, at: Date.now() } : null
+    return { ok: true as const }
+  })
 
   orca.panels.handle('activity.get', async ({ teamId }) => {
     if (!isId(teamId)) throw fail('invalid_params', 'Unknown workspace.')
@@ -738,13 +817,13 @@ export default function activate(orca: OrcaWorkerApi): void {
   orca.panels.handle('conv.read', async ({ teamId, channel, ts }) => {
     if (!isId(channel) || !isTs(ts)) throw fail('invalid_params', 'Unknown conversation.')
     const key = await token(teamId)
-    const state = await loadState(teamId)
+    const state = await getState(teamId)
     state.seen[channel] = maxTs(state.seen[channel], ts)
-    await saveState(teamId, state)
+    await saveState(teamId)
     const marks = slackRead.get(teamId) ?? new Map<string, { ts: string; at: number }>()
     slackRead.set(teamId, marks)
-    marks.set(channel, { ts: maxTs(marks.get(channel)?.ts, ts), at: Date.now() })
-    await publish(teamId, state, activities.get(teamId)?.error ?? null)
+    marks.set(channel, { ts: maxTs(marks.get(channel)?.ts || undefined, ts), at: Date.now() })
+    await publish(teamId, activities.get(teamId)?.error ?? null)
     // Also read in Slack's own apps. A failure here (a channel you left) keeps the plugin's mark.
     try {
       await slack(key, 'conversations.mark', { channel, ts })
@@ -756,11 +835,12 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   orca.panels.handle('thread.read', async ({ teamId, channel, threadTs, ts }) => {
     if (!isId(teamId) || !isId(channel) || !isTs(threadTs) || !isTs(ts)) throw fail('invalid_params', 'Unknown thread.')
-    const state = await loadState(teamId)
+    await token(teamId)
+    const state = await getState(teamId)
     const key = `${channel}:${threadTs}`
     state.threadSeen[key] = maxTs(state.threadSeen[key], ts)
-    await saveState(teamId, state)
-    await publish(teamId, state, activities.get(teamId)?.error ?? null)
+    await saveState(teamId)
+    await publish(teamId, activities.get(teamId)?.error ?? null)
     return { ok: true as const }
   })
 
@@ -794,12 +874,13 @@ export default function activate(orca: OrcaWorkerApi): void {
     const key = await token(teamId)
     let response: Response
     try {
-      response = await fetch(url, { headers: { Authorization: `Bearer ${key}` }, signal: AbortSignal.timeout(20_000) })
+      response = await fetch(url, { headers: { Authorization: `Bearer ${key}` }, redirect: 'error', signal: AbortSignal.timeout(20_000) })
     } catch (error) {
       throw fail('unavailable', `Cannot reach Slack: ${(error as Error).message}`)
     }
     const type = response.headers.get('content-type') ?? ''
     if (!response.ok || !type.startsWith('image/')) throw fail('action_failed', `Slack answered ${response.status} for the image.`)
+    if (Number(response.headers.get('content-length') ?? 0) > THUMB_MAX) throw fail('too_large', 'The image is too big to show here.')
     const bytes = new Uint8Array(await response.arrayBuffer())
     if (bytes.length > THUMB_MAX) throw fail('too_large', 'The image is too big to show here.')
     return { dataUrl: `data:${type.split(';')[0]};base64,${toBase64(bytes)}` }
@@ -821,7 +902,14 @@ export default function activate(orca: OrcaWorkerApi): void {
     return { ok: true as const }
   })
 
-  orca.panels.handle('upload.send', async ({ teamId, channel, threadTs, text, files }) => {
+  orca.panels.handle('upload.send', async ({ teamId, channel, threadTs, text, files }, { signal }) => {
+    // The panel waits 120 s: stop before that, and never post the message after it gave up.
+    const deadline = Date.now() + 110_000
+    const budget = () => {
+      const left = deadline - Date.now()
+      if (left <= 0 || signal.aborted) throw fail('timeout', 'The upload took too long. Try fewer or smaller files.')
+      return typeof AbortSignal.any === 'function' ? AbortSignal.any([signal, AbortSignal.timeout(left)]) : AbortSignal.timeout(left)
+    }
     if (!isId(channel)) throw fail('invalid_params', 'Unknown conversation.')
     if (threadTs !== undefined && !isTs(threadTs)) throw fail('invalid_params', 'Bad thread.')
     if (!Array.isArray(files) || !files.length || files.length > 10) throw fail('invalid_params', 'Choose 1 to 10 files.')
@@ -838,13 +926,15 @@ export default function activate(orca: OrcaWorkerApi): void {
         const target = await slack(key, 'files.getUploadURLExternal', { filename: name, length: bytes.length })
         const url = String(target.upload_url ?? '')
         if (!FILE_HOST.test(url)) throw fail('action_failed', 'Slack gave an upload address that is not its file host.')
+        const putSignal = budget()
         let put: Response
         try {
           put = await fetch(url, {
             method: 'POST',
             headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/octet-stream' },
             body: bytes,
-            signal: AbortSignal.timeout(120_000)
+            redirect: 'error',
+            signal: putSignal
           })
         } catch (error) {
           throw fail('unavailable', `Cannot reach Slack: ${(error as Error).message}`)
@@ -852,6 +942,7 @@ export default function activate(orca: OrcaWorkerApi): void {
         if (!put.ok) throw fail('action_failed', `Slack refused the file ${name} (${put.status}).`)
         ids.push({ id: String(target.file_id), title: name })
       }
+      budget()
       await slack(key, 'files.completeUploadExternal', {
         files: JSON.stringify(ids),
         channel_id: channel,
