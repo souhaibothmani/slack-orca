@@ -1884,9 +1884,6 @@ document.addEventListener('dragover', (e) => {
   if (e.dataTransfer) e.dataTransfer.dropEffect = inChat() ? 'copy' : 'none'
   showDrop(inChat())
 })
-document.addEventListener('dragleave', (e) => {
-  if (e.relatedTarget === null) showDrop(false)
-})
 document.addEventListener('dragend', () => showDrop(false))
 document.addEventListener('drop', (e) => {
   if (!hasFiles(e)) return
