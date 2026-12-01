@@ -1533,3 +1533,47 @@ img.avatar {
   order: 1;
   width: 0;
 }
+
+/* ---------- copy link ---------- */
+
+.banner.ok {
+  align-items: center;
+  background: color-mix(in srgb, #2bac76 16%, transparent);
+}
+
+.banner.ok > svg {
+  color: #2bac76;
+}
+
+.copied-link {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+}
+
+.replies-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.replies-link {
+  display: inline-flex;
+  padding: 2px;
+  color: var(--muted);
+  opacity: 0;
+}
+
+.msg:hover .replies-link,
+.replies-link:focus-visible {
+  opacity: 1;
+}
+
+.replies-link:hover {
+  color: var(--fg);
+}
+
+.replies-link svg {
+  width: 13px;
+  height: 13px;
+}

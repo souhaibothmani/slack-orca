@@ -82,6 +82,7 @@ const ICONS = {
   clip: '<path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/>',
   smile: '<circle cx="12" cy="12" r="10"/><path d="M8 14s1.5 2 4 2 4-2 4-2"/><path d="M9 9h.01"/><path d="M15 9h.01"/>',
   right: '<path d="m9 18 6-6-6-6"/>',
+  link: '<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>',
   star: '<path d="M11.525 2.295a.53.53 0 0 1 .95 0l2.31 4.679a2.123 2.123 0 0 0 1.595 1.16l5.166.756a.53.53 0 0 1 .294.904l-3.736 3.638a2.123 2.123 0 0 0-.611 1.878l.882 5.14a.53.53 0 0 1-.771.56l-4.618-2.428a2.122 2.122 0 0 0-1.973 0L6.396 21.01a.53.53 0 0 1-.77-.56l.881-5.139a2.122 2.122 0 0 0-.611-1.879L2.16 9.795a.53.53 0 0 1 .294-.906l5.165-.755a2.122 2.122 0 0 0 1.597-1.16z"/>',
   checks: '<path d="M18 6 7 17l-5-5"/><path d="m22 10-7.5 7.5L13 16"/>',
   thread: '<path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"/><path d="M8 12h8"/><path d="M8 8h5"/>'
@@ -157,6 +158,8 @@ const S = {
   /** Connect: the manifest box is open; 'copied' or 'select' after the copy button. */
   manifestOpen: false,
   copied: null,
+  /** After "Copy link": { ok } or, when the clipboard is blocked, { ok: false, url } to copy by hand. */
+  linkCopied: null,
   menu: false,
   pending: 0,
   error: null,
@@ -871,6 +874,7 @@ function page(head, body, foot, bodyClass = '') {
     { class: 'page' },
     head ? h('div', { class: 'head' }, head) : null,
     errorBanner(),
+    copiedNote(),
     h('div', { class: `body ${bodyClass}`, key: 'body' }, body),
     foot ? h('div', { class: 'foot' }, foot) : null
   )
@@ -884,6 +888,39 @@ function errorBanner() {
     icon('alert'),
     h('div', { class: 'msg' }, S.error),
     h('button', { class: 'icon-btn', title: 'Close', 'aria-label': 'Close', onclick: () => ((S.error = null), render()) }, icon('x'))
+  )
+}
+
+/** "Link copied", or the link selected in a field when Orca blocks the clipboard. */
+let copiedTimer = null
+async function copyLink(url) {
+  if (!url) return
+  let done = false
+  try {
+    await navigator.clipboard.writeText(url)
+    done = true
+  } catch {}
+  S.linkCopied = done ? { ok: true } : { ok: false, url }
+  render()
+  if (!done) {
+    const field = root.querySelector('[data-k="copied-link"]')
+    field?.focus()
+    field?.select()
+  }
+  clearTimeout(copiedTimer)
+  if (done) copiedTimer = setTimeout(() => ((S.linkCopied = null), render()), 2000)
+}
+
+function copiedNote() {
+  const c = S.linkCopied
+  if (!c) return null
+  if (c.ok) return h('div', { class: 'banner ok' }, icon('check'), h('div', { class: 'msg' }, 'Link copied'))
+  return h(
+    'div',
+    { class: 'banner ok' },
+    icon('link'),
+    h('input', { class: 'field small copied-link', key: 'copied-link', keep: true, readonly: true, value: c.url, 'aria-label': 'Slack link' }),
+    h('button', { class: 'icon-btn', title: 'Close', 'aria-label': 'Close link', onclick: () => ((S.linkCopied = null), render()) }, icon('x'))
   )
 }
 
@@ -1225,6 +1262,7 @@ function message(m, prev, { inThread = false } = {}) {
     !inThread ? iconButton('reply', 'Reply in thread', () => openThread(m.threadTs ?? m.ts)) : null,
     mine && !m.truncated ? iconButton('edit', 'Edit', () => startEdit(m)) : null,
     mine ? iconButton('trash', 'Delete', () => ((S.confirmDelete = m.ts), (S.editing = null), render()), { cls: 'danger' }) : null,
+    iconButton('link', m.threadTs === m.ts && m.replyCount ? 'Copy link to thread' : 'Copy link', () => copyLink(archiveUrl(ws()?.url, S.conv?.channel, m.ts, m.threadTs))),
     iconButton('external', 'Open in Slack', () => open(archiveUrl(ws()?.url, S.conv?.channel, m.ts, m.threadTs)))
   )
   const person = (child, cls) =>
@@ -1251,7 +1289,12 @@ function message(m, prev, { inThread = false } = {}) {
       reactions(m),
       emojiPicker(m),
       !inThread && isParent && m.replyCount
-        ? h('button', { class: 'replies', onclick: () => openThread(m.ts) }, `${m.replyCount} ${m.replyCount === 1 ? 'reply' : 'replies'}`)
+        ? h(
+            'div',
+            { class: 'replies-row' },
+            h('button', { class: 'replies', onclick: () => openThread(m.ts) }, `${m.replyCount} ${m.replyCount === 1 ? 'reply' : 'replies'}`),
+            h('button', { class: 'replies-link', title: 'Copy link to thread', 'aria-label': 'Copy link to thread', onclick: () => copyLink(archiveUrl(ws()?.url, S.conv?.channel, m.ts)) }, icon('link'))
+          )
         : null,
       S.confirmDelete === m.ts
         ? h(
@@ -1711,6 +1754,7 @@ function threadScreen() {
     h('span', { class: 'title' }, 'Thread', h('span', { class: 'sub' }, where)),
     h('div', { class: 'spacer' }),
     iconButton('refresh', 'Refresh', () => refreshThread(), { disabled: busy(), spin: busy() }),
+    iconButton('link', 'Copy link to thread', () => copyLink(archiveUrl(ws()?.url, S.nav.channel, S.nav.thread))),
     iconButton('external', 'Open in Slack', () => open(archiveUrl(ws()?.url, S.nav.channel, S.nav.thread, S.nav.thread)))
   ]
   const body = []

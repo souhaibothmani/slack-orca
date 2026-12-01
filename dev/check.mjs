@@ -120,6 +120,18 @@ const afterLine = await page.locator('.new-line + .msg .text').first().textConte
 if (!afterLine?.startsWith('Thanks!')) fail('New messages line in the wrong place: ' + afterLine)
 await snap('4-conversation')
 
+// Copy link: the thread's link, or the link selected in a field when the clipboard is blocked.
+await page.locator('.msg', { hasText: 'Can we move the review' }).hover()
+await page.click('.replies-link')
+await page.waitForSelector('text=Link copied').catch(() => page.waitForSelector('[aria-label="Slack link"]'))
+const linkField = await page.$('[aria-label="Slack link"]')
+if (linkField) {
+  const link = await linkField.inputValue()
+  if (!link.startsWith('https://acme.slack.com/archives/C2/p')) fail('copied link: ' + link)
+  await page.click('[aria-label="Close link"]')
+}
+await snap('4a-copy-link')
+
 // The image opens over the whole panel; Esc closes it.
 await page.click('.thumb')
 await page.waitForSelector('.lightbox .lightbox-img')
