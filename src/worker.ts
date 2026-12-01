@@ -737,7 +737,8 @@ export default function activate(orca: OrcaWorkerApi): void {
       // Without a list nothing can be sorted; an old list still works, so refreshing it may fail.
       const softReload = () => reloadTeam(teamId).catch((e) => orca.log(`team refresh ${teamId}: ${(e as Error).message}`))
       if (!team) await reloadTeam(teamId)
-      else if (Date.now() - team.loadedAt > TEAM_REFRESH_MS) await softReload()
+      // A refresh that failed waits 2 minutes, like the unknown-DM one, instead of every search.
+      else if (Date.now() - team.loadedAt > TEAM_REFRESH_MS && Date.now() - (lastTeamReload.get(teamId) ?? 0) > 120_000) await softReload()
       const hits = await search(key, teamId)
       // A conversation the list does not know (a new DM, a channel you were just added to).
       const known = new Set((teams.get(teamId)?.convs ?? []).map((c) => c.id))
