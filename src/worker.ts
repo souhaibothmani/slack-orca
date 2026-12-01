@@ -30,6 +30,8 @@ export const SCOPES = [
   'files:read',
   'files:write'
 ]
+/** The search loop refreshes its channel list this often; a new DM is known from the search itself. */
+const TEAM_REFRESH_MS = 20 * 60_000
 /** The worker looks for new messages in every connected workspace this often. */
 export const ACTIVITY_MS = 20_000
 /** Only Slack's own file host ever sees the token (file object docs: "Only send this header to a Slack file host"). */
@@ -53,7 +55,12 @@ const AUTH_ERRORS = new Set(['invalid_auth', 'not_authed', 'token_revoked', 'tok
 type Raw = Record<string, any>
 
 /** One Web API call: POST form body, Bearer token. Answers the JSON and the granted scopes. */
-async function slack(token: string, method: string, params: Record<string, string | number | boolean | undefined> = {}): Promise<Raw> {
+async function slack(
+  token: string,
+  method: string,
+  params: Record<string, string | number | boolean | undefined> = {},
+  signal?: AbortSignal
+): Promise<Raw> {
   const body = new URLSearchParams()
   for (const [k, v] of Object.entries(params)) if (v !== undefined) body.set(k, String(v))
   let response: Response
@@ -63,7 +70,7 @@ async function slack(token: string, method: string, params: Record<string, strin
       headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/x-www-form-urlencoded' },
       body,
       redirect: 'error',
-      signal: AbortSignal.timeout(20_000)
+      signal: signal ?? AbortSignal.timeout(20_000)
     })
   } catch (error) {
     throw fail('unavailable', `Cannot reach Slack: ${(error as Error).message}`)
@@ -638,6 +645,8 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   /** Recomputes from the last search and tells the panels; answers the alerts not shown before. */
   async function publish(teamId: string, error: string | null = null): Promise<Hit[]> {
+    // A workspace removed meanwhile gets no badge back.
+    if (!(await list()).some((w) => w.teamId === teamId)) return []
     const state = await getState(teamId)
     const team = teams.get(teamId)
     const kinds = new Map((team?.convs ?? []).map((c) => [c.id, c.kind as string]))
@@ -725,13 +734,16 @@ export default function activate(orca: OrcaWorkerApi): void {
       const state = await getState(teamId)
       const key = await token(teamId)
       const team = teams.get(teamId)
-      if (!team || Date.now() - team.loadedAt > CACHE_MS) await reloadTeam(teamId)
+      // Without a list nothing can be sorted; an old list still works, so refreshing it may fail.
+      const softReload = () => reloadTeam(teamId).catch((e) => orca.log(`team refresh ${teamId}: ${(e as Error).message}`))
+      if (!team) await reloadTeam(teamId)
+      else if (Date.now() - team.loadedAt > TEAM_REFRESH_MS) await softReload()
       const hits = await search(key, teamId)
       // A conversation the list does not know (a new DM, a channel you were just added to).
       const known = new Set((teams.get(teamId)?.convs ?? []).map((c) => c.id))
-      if (hits.some((h) => !known.has(h.channel) && h.kind) && Date.now() - (lastTeamReload.get(teamId) ?? 0) > 120_000) await reloadTeam(teamId)
+      if (hits.some((h) => !known.has(h.channel) && h.kind) && Date.now() - (lastTeamReload.get(teamId) ?? 0) > 120_000) await softReload()
       await refreshReadMarks(teamId, key, hits, state)
-      if (!(await alive())) return
+      if (!(await alive())) return dropIfGone(teamId)
       lastHits.set(teamId, hits)
       if (!state.baselined) {
         Object.assign(state, baseline(hits, state, readMarks(teamId)))
@@ -746,11 +758,16 @@ export default function activate(orca: OrcaWorkerApi): void {
         if (shown.length) await notify(ws, shown)
       }
     } catch (error) {
-      if (!(await alive().catch(() => false))) return
+      if (!(await alive().catch(() => false))) return dropIfGone(teamId)
       const code = (error as Fail).code
       pausedUntil.set(teamId, Date.now() + (code === 'rate_limited' ? 60_000 : code === 'not_permitted' ? 10 * 60_000 : 0))
       await publish(teamId, (error as Error).message)
     }
+  }
+
+  /** A search that outlived its workspace may have left maps behind: clear them. */
+  async function dropIfGone(teamId: string): Promise<void> {
+    if (!(await list()).some((w) => w.teamId === teamId)) forget(teamId)
   }
 
   async function reloadTeam(teamId: string): Promise<void> {
@@ -942,13 +959,12 @@ export default function activate(orca: OrcaWorkerApi): void {
         if (!put.ok) throw fail('action_failed', `Slack refused the file ${name} (${put.status}).`)
         ids.push({ id: String(target.file_id), title: name })
       }
-      budget()
-      await slack(key, 'files.completeUploadExternal', {
-        files: JSON.stringify(ids),
-        channel_id: channel,
-        thread_ts: threadTs,
-        initial_comment: comment
-      })
+      await slack(
+        key,
+        'files.completeUploadExternal',
+        { files: JSON.stringify(ids), channel_id: channel, thread_ts: threadTs, initial_comment: comment },
+        budget()
+      )
     } finally {
       for (const f of files) uploads.delete(f.uploadId)
     }

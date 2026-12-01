@@ -31,6 +31,9 @@ except for the chat open in a visible panel.
 Limits of this way:
 - Up to about 20–30 s late, and only messages of the last two days.
 - **Thread** knows you are in a thread only from your own replies of those two days (or a mention).
+- "Open in a visible panel" means the panel is shown in Orca, even when Orca is behind another
+  app. That chat gets no desktop notification (for up to 10 minutes) and its new messages count as
+  read, also in Slack.
 - Slack gives no read mark for channels: a channel read in Slack's own app stays under **Nuovi**
   until you open it here or write in it (your own message counts as read, as in Slack).
 - Search returns one message when several are close together, so a count can be lower than Slack's.

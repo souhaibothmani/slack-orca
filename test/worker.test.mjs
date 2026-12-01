@@ -32,6 +32,7 @@ function fakeSlack() {
       const team = auth.includes('side') ? { team_id: 'T2', team: 'Side' } : { team_id: 'T1', team: 'Acme' }
       return json({ ok: true, ...team, url: 'https://acme.slack.com/', user_id: 'U1', user: 'sam' }, { 'x-oauth-scopes': scopes })
     }
+    if (method === 'users.conversations' && slackState.convsDown) return json({ ok: false, error: 'ratelimited' })
     if (method === 'users.conversations') {
       if (!params.cursor)
         return json({ ok: true, channels: [{ id: 'C1', name: 'general', is_channel: true }, { id: 'D1', is_im: true, user: 'U2' }], response_metadata: { next_cursor: 'p2' } })
@@ -532,4 +533,23 @@ test('an upload whose panel gave up does not post the message', async () => {
     (e) => e.code === 'timeout'
   )
   assert.equal(slackState.completed, null)
+})
+
+test('a failed refresh of an old channel list does not stop the notifications', async () => {
+  const { ask, tick, shown } = fakeOrca()
+  await ask('ws.connect', { token: 'xoxp-acme' })
+  await tick()
+  slackState.convsDown = true
+  slackState.matches = [{ type: 'im', channel: { id: 'D1', is_im: true }, ts: '500.000001', user: 'U2', text: 'still here' }]
+  const realNow = Date.now
+  Date.now = () => realNow() + 30 * 60_000
+  try {
+    await tick()
+  } finally {
+    Date.now = realNow
+  }
+  assert.ok(calls.some((c) => c.method === 'users.conversations' && slackState.convsDown), 'the old list was refreshed')
+  const { activity } = await ask('activity.get', { teamId: 'T1' })
+  assert.equal(activity.error, null)
+  assert.deepEqual(shown.map((n) => n.body), ['still here'])
 })
