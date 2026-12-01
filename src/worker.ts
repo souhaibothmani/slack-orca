@@ -383,7 +383,7 @@ const utf8 = new TextEncoder()
  * A page of messages fits in one answer to the panel (1 MiB): while it is too big, the longest text
  * is cut and marked `truncated` (the panel then shows a note and offers no edit).
  */
-export function fitPage(messages: SlackMessage[]): SlackMessage[] {
+export function fitPage(messages: SlackMessage[], keepFirst = false): SlackMessage[] {
   let size = utf8.encode(JSON.stringify(messages)).length
   if (size <= PAGE_MAX_BYTES) return messages
   const out = messages.map((m) => ({ ...m }))
@@ -394,6 +394,13 @@ export function fitPage(messages: SlackMessage[]): SlackMessage[] {
     longest.text = longest.text.slice(0, SHORT_TEXT) + '…'
     longest.truncated = true
     size -= before - utf8.encode(longest.text).length
+  }
+  // Still too big (many medium messages): leave out the oldest ones. A chat loads them again with
+  // "Load older"; a thread keeps its parent (`keepFirst`).
+  const start = keepFirst ? 1 : 0
+  while (size > PAGE_MAX_BYTES && out.length > start + 1) {
+    const [gone] = out.splice(start, 1)
+    size -= utf8.encode(JSON.stringify(gone)).length + 1
   }
   return out
 }
@@ -671,8 +678,11 @@ export default function activate(orca: OrcaWorkerApi): void {
       const page = (await historyCache(teamId))[channel]
       return page ? { messages: page.messages, hasMore: page.hasMore, users: [] } : null
     }
-    const lastRead = readMark && !before ? await readMarkOf(teamId, key, channel) : undefined
-    const raw = await slack(key, 'conversations.history', { channel, limit: 50, latest: before })
+    // The read mark and the page are asked together: an open waits for one round trip, not two.
+    const [lastRead, raw] = await Promise.all([
+      readMark && !before ? readMarkOf(teamId, key, channel) : Promise.resolve(undefined),
+      slack(key, 'conversations.history', { channel, limit: 50, latest: before })
+    ])
     const selfId = selfOf(teamId, await list())
     const messages = ((raw.messages as Raw[]) ?? []).map((m) => toMessage(m, selfId)).reverse()
     const hasMore = Boolean(raw.has_more)
@@ -766,7 +776,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     const raw = await paged(key, 'conversations.replies', 'messages', { channel, ts, limit: 200 }, 5)
     const selfId = selfOf(teamId, await list())
     const messages = raw.map((m) => toMessage(m, selfId))
-    return { messages: fitPage(messages), hasMore: false, users: await missingUsers(teamId, key, messages) }
+    return { messages: fitPage(messages, true), hasMore: false, users: await missingUsers(teamId, key, messages) }
   })
 
   orca.panels.handle('message.send', async ({ teamId, channel, text, threadTs, broadcast }) => {

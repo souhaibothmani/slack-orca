@@ -44,8 +44,8 @@ const CHUNK_BYTES = 45 * 1024
 const TEXT_MAX_BYTES = 60_000
 
 /** Too long for one request to the worker: say so instead of Orca's "message too large". */
-function tooLong(text) {
-  if (new TextEncoder().encode(text).length <= TEXT_MAX_BYTES) return false
+function tooLong(text, max = TEXT_MAX_BYTES) {
+  if (new TextEncoder().encode(text).length <= max) return false
   S.error = 'This message is too long to send from here: split it, or send it from Slack.'
   render()
   return true
@@ -455,6 +455,7 @@ async function openConv(channel) {
     S.conv.marked = null
     S.conv.fetched = false
     S.conv.newFrom = null
+    S.conv.newAbove = false
   }
   S.thread = null
   S.scroll = 'bottom'
@@ -518,6 +519,9 @@ const refreshConv = single(async (quiet = false) => {
   if (first) {
     conv.fetched = true
     conv.newFrom = firstUnread(answer.messages, answer.lastRead ?? null, ctx().selfId)
+    // The mark is older than this whole page: more new messages wait above it.
+    const oldest = answer.messages[0]
+    conv.newAbove = Boolean(conv.newFrom && answer.hasMore && oldest && cmpTs(oldest.ts, answer.lastRead) > 0)
   }
   const merged = conv.loaded ? mergeLatest(conv.messages, answer.messages, answer.hasMore) : { messages: answer.messages, reset: true }
   conv.messages = merged.messages
@@ -645,7 +649,8 @@ async function send() {
   if ((!d.text.trim() && !files.length) || S.sending) return
   const [teamId, channel, threadTs] = key.split(':')
   const text = d.text.trim() ? encode(d.text, d.tokens) : ''
-  if (tooLong(text)) return
+  // With files, the same request also carries up to 10 file names: leave room for them.
+  if (tooLong(text, files.length ? 55_000 : TEXT_MAX_BYTES)) return
   const sent = d.text
   S.sending = true
   try {
@@ -1259,7 +1264,7 @@ function messageList(messages, opts, newFrom = null) {
   for (const m of messages) {
     if (!prev || !sameDay(prev.ts, m.ts)) out.push(h('div', { class: 'day' }, h('span', {}, dayLabel(m.ts))))
     const isNew = newFrom && m.ts === newFrom
-    if (isNew) out.push(h('div', { class: 'new-line', key: 'new-line' }, h('span', {}, 'New messages')))
+    if (isNew) out.push(h('div', { class: 'new-line', key: 'new-line' }, h('span', {}, opts?.newAbove ? 'New messages (more above)' : 'New messages')))
     // After the line, the author shows again, as in Slack.
     out.push(message(m, prev && !isNew && sameDay(prev.ts, m.ts) ? prev : null, opts))
     prev = m
@@ -1680,7 +1685,7 @@ function convScreen() {
   else {
     if (conv.hasMore) body.push(h('button', { class: 'older', disabled: busy(), onclick: loadOlder }, 'Load older messages'))
     else body.push(h('div', { class: 'start' }, `This is the start of ${c?.kind === 'dm' ? 'your conversation with ' : ''}${title}.`))
-    body.push(messageList(conv.messages, undefined, conv.newFrom))
+    body.push(messageList(conv.messages, { newAbove: conv.newAbove }, conv.newFrom))
   }
   const placeholder = c && (c.kind === 'channel' || c.kind === 'private') ? `Message #${c.name}` : `Message ${title}`
   return page(head, body, composer(placeholder), 'messages')

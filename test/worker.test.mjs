@@ -762,3 +762,14 @@ test('fitPage: a page too big for one answer cuts the longest texts and marks th
   assert.ok(fit.some((x) => x.truncated && x.text.endsWith('…')))
   assert.equal(page[0].truncated, undefined, 'the input is not changed')
 })
+
+test('fitPage: many medium messages leave out the oldest; a thread keeps its parent', () => {
+  const m = (ts, text) => ({ ts, user: 'U2', botName: null, text, threadTs: null, replyCount: 0, subtype: null, edited: false, files: [], reactions: [] })
+  const many = Array.from({ length: 1000 }, (_, i) => m(`${1000 + i}.0`, 'x'.repeat(1500)))
+  const fit = fitPage(many)
+  assert.ok(Buffer.byteLength(JSON.stringify(fit)) <= 900_000)
+  assert.equal(fit.at(-1).ts, '1999.0', 'the newest stay')
+  const thread = fitPage(many, true)
+  assert.equal(thread[0].ts, '1000.0', 'the parent stays')
+  assert.ok(Buffer.byteLength(JSON.stringify(thread)) <= 900_000)
+})
