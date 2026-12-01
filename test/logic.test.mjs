@@ -239,6 +239,11 @@ test('every standard emoji name, with skin tones; built-in names are not emoji',
   assert.equal(L.emoji('airplane'), '✈️')
   assert.equal(L.emoji('wave::skin-tone-3'), '👋🏼')
   assert.equal(L.emoji('+1::skin-tone-5'), '👍🏾')
+  // A tone goes inside a ZWJ sequence, after the person; aliases and two-person tones work too.
+  assert.equal(L.emoji('artist::skin-tone-3'), '\u{1F9D1}\u{1F3FC}\u200D\u{1F3A8}')
+  assert.equal(L.emoji('thumbsup::skin-tone-4'), '👍🏽')
+  assert.equal(L.emoji('couple::skin-tone-2-4'), '\u{1F469}\u{1F3FB}\u200D\u{1F91D}\u200D\u{1F468}\u{1F3FD}')
+  assert.equal(L.emoji('airplane::skin-tone-3'), '✈️', 'no tone for an emoji without one')
   assert.equal(L.emoji('constructor'), null)
   assert.equal(L.emoji('toString'), null)
   assert.equal(L.emoji('not_an_emoji_name'), null)

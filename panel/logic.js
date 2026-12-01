@@ -1,6 +1,6 @@
 // The panel's pure logic, with no DOM: Slack text in and out, mentions, lists and times.
 // Tested in Node by test/logic.test.mjs.
-import { EMOJI_DATA, SKIN_TONE } from './emoji-data.js'
+import { EMOJI_DATA, SKIN_TONES } from './emoji-data.js'
 
 // ---------- times ----------
 
@@ -157,13 +157,13 @@ const EMOJI = {
 
 /** The emoji for a Slack name (":wave::skin-tone-3:" without the outer colons), or null. */
 export function emoji(name) {
-  const [, base, tone] = /^(.*?)(?:::skin-tone-([2-6]))?$/.exec(String(name))
+  const [, base, tone] = /^(.*?)(?:::skin-tone-([2-6](?:-[2-6])?))?$/.exec(String(name))
   // Own keys only: ":constructor:" or ":tostring:" must not find the object's built-ins.
   const char = Object.hasOwn(EMOJI, base) ? EMOJI[base] : Object.hasOwn(EMOJI_DATA, base) ? EMOJI_DATA[base] : null
   if (!char) return null
-  // Slack's skin-tone-2..6 are the five Unicode skin modifiers, U+1F3FB..U+1F3FF.
-  if (tone && SKIN_TONE.has(base)) return char.replace(/\uFE0F/g, '') + String.fromCodePoint(0x1f3fb + Number(tone) - 2)
-  return char
+  // The exact sequence from the data: a tone goes inside a ZWJ sequence, not at its end.
+  const tones = tone && Object.hasOwn(SKIN_TONES, base) ? SKIN_TONES[base] : null
+  return tones && Object.hasOwn(tones, tone) ? tones[tone] : char
 }
 
 /** Names for the reaction picker: the common ones first, then every emoji whose name matches. */
@@ -248,7 +248,7 @@ function styled(text) {
 /** One line: entities, `code` and :emoji: first, then styles in the text between. */
 export function inline(line, ctx) {
   const out = []
-  const re = /<([^<>\n]+)>|`([^`\n]+)`|:([a-z0-9_+'-]+(?:::skin-tone-\d)?):/g
+  const re = /<([^<>\n]+)>|`([^`\n]+)`|:([a-z0-9_+'-]+(?:::skin-tone-\d(?:-\d)?)?):/g
   let last = 0
   let found
   const plain = []
