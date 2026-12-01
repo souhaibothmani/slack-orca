@@ -226,9 +226,16 @@ export type ActivityState = {
   notified: string[]
   /** The first look sets the marks, so a new install does not flood with old messages. */
   baselined: boolean
+  /** The rules of the first look; an older version looks again (see getState). */
+  v?: number
 }
 
-export const emptyState = (): ActivityState => ({ seen: {}, threadSeen: {}, notified: [], baselined: false })
+/** v2: the first look keeps recent thread replies for you and uses Slack's channel read marks. */
+export const STATE_VERSION = 2
+/** On the first look, replies of the last day in your threads stay new: Slack has no thread read mark. */
+const FRESH_THREAD_MS = 24 * 60 * 60_000
+
+export const emptyState = (): ActivityState => ({ seen: {}, threadSeen: {}, notified: [], baselined: false, v: STATE_VERSION })
 
 const isReply = (h: Hit) => h.threadTs !== null && h.threadTs !== h.ts
 
@@ -238,14 +245,21 @@ function mentions(h: Hit, selfId: string, kind: string | undefined): boolean {
 }
 
 /**
- * The marks of a first look: everything found counts as read, except where Slack itself says what
- * was read (`slackRead`, DMs). Answers a new state; the input is not changed.
+ * The marks of a first look. A conversation Slack gives a read mark for (`slackRead`) keeps it, so
+ * what is unread in Slack is unread here. Without one, what was found counts as read. Slack has no
+ * read mark for threads: replies of the last day in threads you are in (or that mention you) stay
+ * new, older ones count as read. Nothing found here alerts. Answers a new state.
  */
-export function baseline(hits: Hit[], state: ActivityState, slackRead: Record<string, string>): ActivityState {
-  const next: ActivityState = { seen: { ...state.seen }, threadSeen: { ...state.threadSeen }, notified: [...state.notified], baselined: true }
+export function baseline(hits: Hit[], state: ActivityState, slackRead: Record<string, string>, selfId = '', now = Date.now()): ActivityState {
+  const next: ActivityState = { seen: { ...state.seen }, threadSeen: { ...state.threadSeen }, notified: [...state.notified], baselined: true, v: STATE_VERSION }
+  const participated = new Set(hits.filter((h) => h.user === selfId).map((h) => `${h.channel}:${h.threadTs ?? h.ts}`))
+  const since = (now - FRESH_THREAD_MS) / 1000
   for (const h of hits) {
-    if (isReply(h)) next.threadSeen[`${h.channel}:${h.threadTs}`] = maxTs(next.threadSeen[`${h.channel}:${h.threadTs}`], h.ts)
-    else if (!slackRead[h.channel]) next.seen[h.channel] = maxTs(next.seen[h.channel], h.ts)
+    if (isReply(h)) {
+      const key = `${h.channel}:${h.threadTs}`
+      const mine = participated.has(key) || mentions(h, selfId, h.kind ?? undefined)
+      if (!(mine && Number(h.ts.split('.')[0]) >= since)) next.threadSeen[key] = maxTs(next.threadSeen[key], h.ts)
+    } else if (!slackRead[h.channel]) next.seen[h.channel] = maxTs(next.seen[h.channel], h.ts)
     next.notified.push(`${h.channel}:${h.ts}`)
   }
   next.notified = next.notified.slice(-400)
@@ -610,7 +624,11 @@ export default function activate(orca: OrcaWorkerApi): void {
     if (!state) {
       state = (async () => {
         const raw = (await orca.storage.get(stateKey(teamId))) as unknown as ActivityState | null
-        return raw && typeof raw === 'object' && raw.seen ? { ...emptyState(), ...raw } : emptyState()
+        if (!raw || typeof raw !== 'object' || !raw.seen) return emptyState()
+        // Saved under older first-look rules: look again with the new ones, keeping what was
+        // already notified so nothing alerts twice.
+        if (raw.v !== STATE_VERSION) return { ...emptyState(), notified: Array.isArray(raw.notified) ? raw.notified : [] }
+        return { ...emptyState(), ...raw }
       })()
       states.set(teamId, state)
       state.catch(() => states.delete(teamId))
@@ -653,7 +671,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     const selfId = selfOf(teamId, await list())
     const { convs, threads, alerts } = compute(lastHits.get(teamId) ?? [], state, selfId, kinds, readMarks(teamId))
     const before = activities.get(teamId)
-    const activity: Activity = { teamId, checkedAt: Date.now(), error, convs, threads }
+    const activity: Activity = { teamId, checkedAt: Date.now(), error, convs, threads, scanned: (lastHits.get(teamId) ?? []).length }
     activities.set(teamId, activity)
     const changed = !before || before.error !== error || JSON.stringify([before.convs, before.threads]) !== JSON.stringify([convs, threads])
     if (changed) orca.panels.post('activity.changed', { activity, totals: totals() })
@@ -671,15 +689,17 @@ export default function activate(orca: OrcaWorkerApi): void {
     slackRead.set(teamId, marks)
     const kinds = new Map((teams.get(teamId)?.convs ?? []).map((c) => [c.id, c.kind as string]))
     const wanted = new Set<string>()
+    // The first look also asks channels once: if Slack gives their read mark, unread stays unread.
+    const firstLook = !state.baselined
     for (const h of hits) {
       const kind = kinds.get(h.channel) ?? h.kind
-      if (isReply(h) || (kind !== 'dm' && kind !== 'group')) continue
+      if (isReply(h) || !kind || (!firstLook && kind !== 'dm' && kind !== 'group')) continue
       if (cmpTs(h.ts, state.seen[h.channel] ?? '0') <= 0) continue
       const mark = marks.get(h.channel)
       if (mark && Date.now() - mark.at < 60_000) continue
       wanted.add(h.channel)
     }
-    for (const channel of [...wanted].slice(0, 15)) {
+    for (const channel of [...wanted].slice(0, firstLook ? 40 : 15)) {
       try {
         const info = await slack(key, 'conversations.info', { channel })
         const last = info.channel?.last_read
@@ -747,7 +767,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       if (!(await alive())) return dropIfGone(teamId)
       lastHits.set(teamId, hits)
       if (!state.baselined) {
-        Object.assign(state, baseline(hits, state, readMarks(teamId)))
+        Object.assign(state, baseline(hits, state, readMarks(teamId), selfOf(teamId, await list())))
         await saveState(teamId)
       }
       const open = focus && focus.teamId === teamId && Date.now() - focus.at < 10 * 60_000 ? focus.channel : null
@@ -859,6 +879,29 @@ export default function activate(orca: OrcaWorkerApi): void {
     state.threadSeen[key] = maxTs(state.threadSeen[key], ts)
     await saveState(teamId)
     await publish(teamId, activities.get(teamId)?.error ?? null)
+    return { ok: true as const }
+  })
+
+  /** "Segna come letti" on Nuovi or Thread: every item shown becomes read (conversations in Slack too). */
+  orca.panels.handle('activity.readAll', async ({ teamId, part }) => {
+    if (part !== 'convs' && part !== 'threads') throw fail('invalid_params', 'Unknown part.')
+    const key = await token(teamId)
+    const state = await getState(teamId)
+    const items = activities.get(teamId)?.[part] ?? []
+    for (const item of items) {
+      if (part === 'threads') state.threadSeen[`${item.channel}:${item.threadTs}`] = maxTs(state.threadSeen[`${item.channel}:${item.threadTs}`], item.latestTs)
+      else state.seen[item.channel] = maxTs(state.seen[item.channel], item.latestTs)
+    }
+    await saveState(teamId)
+    await publish(teamId, activities.get(teamId)?.error ?? null)
+    if (part === 'convs')
+      for (const item of items.slice(0, 40)) {
+        try {
+          await slack(key, 'conversations.mark', { channel: item.channel, ts: item.latestTs })
+        } catch (error) {
+          if ((error as Fail).code === 'rate_limited') break
+        }
+      }
     return { ok: true as const }
   })
 

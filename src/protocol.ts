@@ -28,6 +28,8 @@ declare module 'orca' {
     'conv.read': { input: { teamId: string; channel: string; ts: string }; output: { ok: true } }
     /** The chat open in a visible panel (null: none): no desktop notification for it. */
     'conv.focus': { input: { teamId: string; channel: string | null }; output: { ok: true } }
+    /** Every item under Nuovi ('convs') or Thread ('threads') becomes read. */
+    'activity.readAll': { input: { teamId: string; part: 'convs' | 'threads' }; output: { ok: true } }
     'thread.read': { input: { teamId: string; channel: string; threadTs: string; ts: string }; output: { ok: true } }
     /** The DM with a person, opened if it does not exist yet. */
     'conv.open': { input: { teamId: string; userId: string }; output: { conv: Conv } }
@@ -123,6 +125,8 @@ export type Activity = {
   /** Newest first. */
   convs: ActivityItem[]
   threads: ActivityItem[]
+  /** How many messages the last search looked at (0 = the search finds nothing). */
+  scanned: number
 }
 
 export type Totals = { unread: number; mentions: number }

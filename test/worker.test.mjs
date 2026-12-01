@@ -2,7 +2,7 @@
 // node --experimental-strip-types --test test/
 import assert from 'node:assert/strict'
 import { beforeEach, test } from 'node:test'
-import activate, { SCOPES, baseline, compute, deactivate, emptyState, plainLine, sinceDay, toHit } from '../src/worker.ts'
+import activate, { SCOPES, STATE_VERSION, baseline, compute, deactivate, emptyState, plainLine, sinceDay, toHit } from '../src/worker.ts'
 
 const ALL_SCOPES = SCOPES.join(',')
 let calls
@@ -558,4 +558,62 @@ test('the scopes the worker checks are exactly the manifest scopes', async () =>
   const { readFile } = await import('node:fs/promises')
   const file = JSON.parse(await readFile(new URL('../slack-app-manifest.json', import.meta.url), 'utf8'))
   assert.deepEqual([...SCOPES].sort(), [...file.oauth_config.scopes.user].sort())
+})
+
+test('first look v2: recent replies in your threads stay new; Slack channel marks count; nothing alerts', () => {
+  const now = 1_000_000 * 1000
+  const recent = `${1_000_000 - 3600}.000001`
+  const old = `${1_000_000 - 3 * 86400}.000001`
+  const kinds = new Map([['C1', 'channel'], ['C2', 'channel']])
+  const hits = [
+    hit('C1', recent, 'U2', 'reply in my thread', '5.000001'),
+    hit('C1', '5.000002', 'U1', 'my reply', '5.000001'),
+    hit('C1', old, 'U2', 'old reply in my thread', '6.000001'),
+    hit('C1', '6.000002', 'U1', 'my other reply', '6.000001'),
+    hit('C1', recent.replace('.000001', '.000009'), 'U3', 'someone else\'s thread', '7.000001'),
+    hit('C2', '50.000001', 'U2', 'unread in Slack'),
+    hit('C1', '40.000001', 'U2', 'read in Slack')
+  ]
+  const state = baseline(hits, emptyState(), { C2: '10.000001' }, 'U1', now)
+  assert.equal(state.v, STATE_VERSION)
+  const out = compute(hits, state, 'U1', kinds, { C2: '10.000001' })
+  assert.deepEqual(out.threads.map((x) => x.threadTs), ['5.000001'])
+  assert.deepEqual(out.convs.map((x) => x.channel), ['C2'])
+  assert.deepEqual(out.alerts, [])
+})
+
+test('a state saved by an older version looks again, without alerting twice', async () => {
+  const { ask, tick, storage, shown } = fakeOrca()
+  await ask('ws.connect', { token: 'xoxp-acme' })
+  storage.set('activity.T1', { seen: { C1: '999.000001' }, threadSeen: {}, notified: ['D1:401.000001'], baselined: true })
+  slackState.matches = [{ type: 'im', channel: { id: 'D1', is_im: true }, ts: '401.000001', user: 'U2', text: 'old dm' }]
+  slackState.lastRead = { D1: '400.000001' }
+  await tick()
+  const saved = storage.get('activity.T1')
+  assert.equal(saved.v, STATE_VERSION)
+  assert.equal(saved.seen.C1, undefined, 'old marks are gone')
+  const { activity } = await ask('activity.get', { teamId: 'T1' })
+  assert.deepEqual(activity.convs.map((x) => x.channel), ['D1'], 'the DM unread in Slack shows')
+  assert.equal(shown.length, 0, 'already notified before: no second alert')
+  assert.equal(activity.scanned, 1)
+})
+
+test('Segna come letti: Nuovi read here and in Slack, Thread read here', async () => {
+  const { ask, tick } = fakeOrca()
+  await ask('ws.connect', { token: 'xoxp-acme' })
+  await tick()
+  slackState.matches = [
+    { type: 'im', channel: { id: 'D1', is_im: true }, ts: '600.000001', user: 'U2', text: 'a' },
+    { channel: { id: 'C1' }, ts: '601.000001', user: 'U2', text: 'mention <@U1>', permalink: 'https://x/archives/C1/p601000001?thread_ts=590.000001&cid=C1' }
+  ]
+  await tick()
+  let { activity } = await ask('activity.get', { teamId: 'T1' })
+  assert.equal(activity.convs.length, 1)
+  assert.equal(activity.threads.length, 1)
+  await ask('activity.readAll', { teamId: 'T1', part: 'convs' })
+  await ask('activity.readAll', { teamId: 'T1', part: 'threads' })
+  activity = (await ask('activity.get', { teamId: 'T1' })).activity
+  assert.deepEqual([activity.convs, activity.threads], [[], []])
+  assert.deepEqual(calls.filter((c) => c.method === 'conversations.mark').map((c) => c.params), [{ channel: 'D1', ts: '600.000001' }])
+  await assert.rejects(ask('activity.readAll', { teamId: 'T1', part: 'all' }), (e) => e.code === 'invalid_params')
 })

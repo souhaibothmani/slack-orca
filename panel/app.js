@@ -65,6 +65,8 @@ const ICONS = {
   clip: '<path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/>',
   smile: '<circle cx="12" cy="12" r="10"/><path d="M8 14s1.5 2 4 2 4-2 4-2"/><path d="M9 9h.01"/><path d="M15 9h.01"/>',
   right: '<path d="m9 18 6-6-6-6"/>',
+  star: '<path d="M11.525 2.295a.53.53 0 0 1 .95 0l2.31 4.679a2.123 2.123 0 0 0 1.595 1.16l5.166.756a.53.53 0 0 1 .294.904l-3.736 3.638a2.123 2.123 0 0 0-.611 1.878l.882 5.14a.53.53 0 0 1-.771.56l-4.618-2.428a2.122 2.122 0 0 0-1.973 0L6.396 21.01a.53.53 0 0 1-.77-.56l.881-5.139a2.122 2.122 0 0 0-.611-1.879L2.16 9.795a.53.53 0 0 1 .294-.906l5.165-.755a2.122 2.122 0 0 0 1.597-1.16z"/>',
+  checks: '<path d="M18 6 7 17l-5-5"/><path d="m22 10-7.5 7.5L13 16"/>',
   thread: '<path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"/><path d="M8 12h8"/><path d="M8 8h5"/>'
 }
 
@@ -156,7 +158,44 @@ const S = {
   /** Files waiting to be sent, per composer: key -> [{ id, file }]. */
   attach: new Map(),
   /** Thumbnail url -> data: URL, 'loading' or 'error'. */
-  thumbs: new Map()
+  thumbs: new Map(),
+  /** Favourite conversations per workspace: teamId -> [channel ids], in the plugin's storage. */
+  favorites: {}
+}
+
+const FAV_KEY = 'favorites'
+
+async function loadFavorites() {
+  try {
+    const saved = await orca.storage.get(FAV_KEY)
+    if (saved && typeof saved === 'object' && !Array.isArray(saved)) S.favorites = saved
+  } catch {}
+  render()
+}
+
+const favoritesOf = (teamId) => (Array.isArray(S.favorites[teamId]) ? S.favorites[teamId] : [])
+
+async function toggleFavorite(e, channel) {
+  e.stopPropagation()
+  const teamId = S.nav.team
+  const now = favoritesOf(teamId)
+  const next = now.includes(channel) ? now.filter((id) => id !== channel) : [...now, channel]
+  S.favorites = { ...S.favorites, [teamId]: next }
+  render()
+  try {
+    await orca.storage.set(FAV_KEY, S.favorites)
+  } catch (error) {
+    S.error = `Preferiti non salvati: ${error?.message ?? error}`
+    render()
+  }
+}
+
+async function readAll(part) {
+  const teamId = S.nav.team
+  const a = S.activity.get(teamId)
+  if (a) S.activity.set(teamId, { ...a, [part]: [] })
+  render()
+  await run(() => request('activity.readAll', { teamId, part }))
 }
 
 function loadFolded() {
@@ -1236,12 +1275,18 @@ function wsMenu() {
 }
 
 function convRow(c, title, unread) {
+  const fav = favoritesOf(S.nav.team).includes(c.id)
   return h(
-    'button',
-    { class: `row${c.kind === 'dm' || c.kind === 'group' ? ' dm' : ''}${unread ? ' unread' : ''}`, key: `c-${c.id}`, onclick: () => openConv(c.id) },
+    'div',
+    { class: `row${c.kind === 'dm' || c.kind === 'group' ? ' dm' : ''}${unread ? ' unread' : ''}`, key: `c-${c.id}`, role: 'button', tabindex: '0', onclick: () => openConv(c.id), onkeydown: (e) => e.key === 'Enter' && openConv(c.id) },
     convIcon(c),
     h('span', { class: 'name' }, title),
-    unread ? badge(unread.count, unread.mention) : null
+    unread ? badge(unread.count, unread.mention) : null,
+    h(
+      'button',
+      { class: `star${fav ? ' on' : ''}`, title: fav ? 'Togli dai preferiti' : 'Aggiungi ai preferiti', 'aria-label': `${fav ? 'Togli dai preferiti' : 'Aggiungi ai preferiti'} ${title}`, onclick: (e) => toggleFavorite(e, c.id) },
+      icon('star')
+    )
   )
 }
 
@@ -1330,12 +1375,20 @@ function homeScreen() {
     return page(head, body, homeFoot())
   }
   const a = S.activity.get(S.nav.team)
-  if (a?.convs.length) body.push(h('div', { class: 'section hot' }, 'Nuovi'), a.convs.map(activityRow))
-  if (a?.threads.length) body.push(h('div', { class: 'section' }, 'Thread'), a.threads.map(activityRow))
+  const readButton = (part) => h('button', { class: 'read-all', title: 'Segna tutto come letto', onclick: () => readAll(part) }, icon('checks'), 'Segna come letti')
+  if (a?.convs.length) body.push(h('div', { class: 'section hot with-action' }, h('span', { class: 'grow' }, 'Nuovi'), readButton('convs')), a.convs.map(activityRow))
+  if (a?.threads.length) body.push(h('div', { class: 'section with-action' }, h('span', { class: 'grow' }, 'Thread'), readButton('threads')), a.threads.map(activityRow))
+  // Favourites leave their own section and stay on top, as Slack's starred ones.
+  const favs = new Set(favoritesOf(S.nav.team))
+  const starred = [...channels, ...dms].filter((x) => favs.has(x.conv.id))
+  if (starred.length) {
+    body.push(sectionHead('favs', 'Preferiti', 'star', 0))
+    if (!S.folded.favs) body.push(starred.map((x) => convRow(x.conv, x.title, unread.get(x.conv.id))))
+  }
   body.push(sectionHead('channels', 'Canali', 'hash', 0))
-  if (!S.folded.channels) body.push(channels.map((x) => convRow(x.conv, x.title, unread.get(x.conv.id))))
+  if (!S.folded.channels) body.push(channels.filter((x) => !favs.has(x.conv.id)).map((x) => convRow(x.conv, x.title, unread.get(x.conv.id))))
   body.push(sectionHead('dms', 'Messaggi diretti', 'reply', 0))
-  if (!S.folded.dms) body.push(dms.map((x) => convRow(x.conv, x.title, unread.get(x.conv.id))))
+  if (!S.folded.dms) body.push(dms.filter((x) => !favs.has(x.conv.id)).map((x) => convRow(x.conv, x.title, unread.get(x.conv.id))))
   return page(head, body, homeFoot())
 }
 
@@ -1343,7 +1396,8 @@ function homeFoot() {
   const a = S.activity.get(S.nav.team)
   let text = 'Cerco i messaggi nuovi…'
   if (a?.error) text = `Notifiche ferme: ${a.error}`
-  else if (a?.checkedAt) text = `Notifiche controllate alle ${clock(String(Math.floor(a.checkedAt / 1000)))}`
+  else if (a?.checkedAt)
+    text = `Notifiche controllate alle ${clock(String(Math.floor(a.checkedAt / 1000)))} · ${a.scanned ?? 0} messaggi recenti`
   return [h('span', { class: `grow${a?.error ? ' bad' : ''}`, title: text }, text)]
 }
 
@@ -1523,3 +1577,4 @@ orca.plugin.on('conv.touched', ({ teamId, channel }) => {
 
 render()
 void loadWorkspaces()
+void loadFavorites()

@@ -7,7 +7,10 @@ Slack in Orca's right sidebar, as yourself. Two screens:
    - **Nuovi**: conversations with unread messages, newest first, with who wrote what. Red badge =
      a DM, a group DM, or a mention of you (`@you`, `@here`, `@channel`).
    - **Thread**: threads you wrote in, or that mention you, with new replies.
+   - **Preferiti**: the star on a channel or DM (on hover) moves it here, on top, as Slack's
+     starred section. Kept in the plugin's storage, per workspace.
    - **Canali** and **Messaggi diretti**, folding like Slack's sections; unread ones in bold.
+   - **Segna come letti** on Nuovi and Thread clears them (Nuovi also in Slack).
    - **Cerca canali e persone** finds conversations, and people you have no DM with yet (**Persone**).
 2. **Chat**: the messages, newest at the bottom, grouped by author like Slack. Mentions, links,
    code, quotes, files, image thumbnails, reactions and "N risposte". Opening a chat marks it read
@@ -24,7 +27,8 @@ screenshot becomes an attachment.
 
 Every 20 s the worker asks Slack's search (`search.messages`) for the newest messages of every
 connected workspace, and compares them with two read marks: the plugin's own (set when you open a
-chat, and on the first look after install, so old messages do not flood in) and Slack's
+chat, and on the first look after install, so old messages do not flood in; that first look
+keeps what Slack itself calls unread, and thread replies of the last day in your threads) and Slack's
 (`last_read`, which Slack gives for DMs). A new DM or mention also shows a desktop notification,
 except for the chat open in a visible panel.
 

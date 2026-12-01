@@ -55,11 +55,28 @@ if (!(await page.isVisible('.ws-btn .dot'))) fail('no dot for news in the other 
 if (await page.isVisible('text=Old Person')) fail('DM with a deleted person is listed')
 if (!(await page.isVisible('.row.unread >> text=general'))) fail('unread channel not bold')
 
+// "Segna come letti" clears Thread at once.
+await page.click('.section:has-text("Thread") .read-all')
+await page.waitForTimeout(200)
+if (!(await get('__readAll')).includes('threads') || (await page.isVisible('.section.with-action >> text=Thread'))) fail('Segna come letti did not clear Thread')
+
+// Favourites: the star moves a channel to Preferiti, on top, and it stays after a reload.
+await page.hover('.row >> text=leadership')
+await page.click('[aria-label="Aggiungi ai preferiti leadership"]')
+await page.waitForSelector('.section.fold >> text=Preferiti')
+const favRows = await page.locator('.section.fold:has-text("Preferiti") + .row .name').allTextContents()
+if (favRows[0] !== 'leadership') fail('Preferiti: ' + JSON.stringify(favRows))
+await page.reload()
+await page.waitForSelector('.section.fold >> text=Preferiti')
+await snap('1b-favorites')
+if ((await page.locator('.row >> text=leadership').count()) !== 1) fail('a favourite is listed twice')
+if (!(await page.isVisible('text=143 messaggi recenti'))) fail('footer does not show the scanned count')
+
 // Sections fold like Slack's.
 await page.click('.section.fold >> text=Canali')
-if (await page.isVisible('.row >> text=leadership')) fail('folded Canali still shows its rows')
+if (await page.isVisible('.row >> text=general')) fail('folded Canali still shows its rows')
 await page.click('.section.fold >> text=Canali')
-if (!(await page.isVisible('.row >> text=leadership'))) fail('Canali did not open again')
+if (!(await page.isVisible('.row >> text=general'))) fail('Canali did not open again')
 
 // Search: conversations, and people without a DM ("write to someone").
 await page.fill('[aria-label="Cerca"]', 'rob')
@@ -213,6 +230,7 @@ await page.waitForSelector('text=Thanks!')
 // Back home: what was read is no longer new.
 await back()
 await page.waitForSelector('text=Canali')
+
 const left = await page.locator('.activity .activity-title').allTextContents()
 if (left.some((t) => t.startsWith('#web-dev'))) fail('read conversation still under Nuovi: ' + JSON.stringify(left))
 await snap('11-home-after')

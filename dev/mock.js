@@ -53,7 +53,7 @@ const threads = { [ts(40)]: [history.C2[5], m(ts(35), 'U2', 'Fine for me'), m(ts
 const item = (channel, count, mention, minsAgo, user, text, threadTs = null) => ({ channel, threadTs, count, mention, latestTs: ts(minsAgo), preview: { user, botName: null, text } })
 const activity = {
   T1: {
-    teamId: 'T1', checkedAt: Date.now(), error: null,
+    teamId: 'T1', checkedAt: Date.now(), error: null, scanned: 143,
     convs: [item('C2', 2, true, 19, 'U4', 'Thanks! :tada:'), item('D2', 1, true, 25, 'U3', 'Can you look at the <https://x.io|budget>?'), item('C1', 4, false, 50, 'U2', 'Lunch at 1?')],
     threads: [item('C2', 1, false, 30, 'U2', 'Fine for me', ts(40))]
   }
@@ -92,6 +92,7 @@ const answers = {
     return { ok: true }
   },
   'thread.read': () => ({ ok: true }),
+  'activity.readAll': ({ part }) => ((activity.T1[part] = []), (window.__readAll = (window.__readAll || []).concat([part])), { ok: true }),
   'conv.focus': (p) => ((window.__focus = (window.__focus || []).concat([p.channel])), { ok: true }),
   'conv.open': ({ userId }) => {
     const conv = { id: 'D9', kind: 'dm', name: '', userId }
@@ -120,6 +121,11 @@ window.orca = {
       return answers[name](input)
     },
     on: (e, fn) => ((handlers[e] ||= []).push(fn), { dispose() {} })
+  },
+  // The plugin's storage, kept for the tab like Orca keeps it across panel reloads.
+  storage: {
+    get: async (k) => JSON.parse(sessionStorage.getItem('orca.' + k) ?? 'null'),
+    set: async (k, v) => sessionStorage.setItem('orca.' + k, JSON.stringify(v))
   },
   shell: { openExternal: async (url) => ((window.__opened = (window.__opened || []).concat([url])), { opened: true }) }
 }
