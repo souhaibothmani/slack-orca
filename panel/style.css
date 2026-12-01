@@ -1768,3 +1768,56 @@ img.ws-logo {
   color: var(--fg);
   text-decoration: underline;
 }
+
+/* ---------- the rich message box: formats show as they will in Slack ---------- */
+
+.compose-field.rich {
+  min-height: 22px;
+  max-height: 180px;
+  overflow-y: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  cursor: text;
+}
+
+.compose-field.rich:empty::before {
+  content: attr(data-placeholder);
+  color: var(--muted);
+  pointer-events: none;
+}
+
+.compose-field.rich b,
+.compose-field.rich strong {
+  font-weight: 700;
+}
+
+.compose-field.rich code {
+  padding: 1px 4px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--bg);
+  color: #e8912d;
+  font: 12px ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+.compose-field.rich a {
+  color: var(--mention-fg);
+  text-decoration: underline;
+}
+
+.compose-field.rich .chip {
+  display: inline;
+  height: auto;
+  padding: 0 2px;
+  border: 0;
+  border-radius: 3px;
+  background: var(--mention);
+  color: var(--mention-fg);
+  font-size: inherit;
+  user-select: all;
+}
+
+.compose-field.rich .chip.me {
+  background: var(--mention-me);
+  color: var(--mention-me-fg);
+}

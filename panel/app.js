@@ -9,15 +9,10 @@ import {
   convTitle,
   firstUnread,
   cleanUrl,
-  linkToken,
-  standsAlone,
-  toggleWrap,
   searchEmoji,
   whoReacted,
   dayLabel,
-  decode,
   emoji,
-  encode,
   indexTeam,
   isSystem,
   matches,
@@ -33,11 +28,15 @@ import {
   startsGroup,
   suggest,
   toggleReaction,
-  uniqueLabel,
   userLabel
 } from './logic.js'
+import { buildRich, caretText, caretToEnd, insertChip, insertLink, insertPlain, serializeRich, toggleCode } from './rich.js'
 
 const orca = window.orca
+// Formats as <b>, <i>, <strike> tags, which the box turns into Slack text, not as CSS styles.
+try {
+  document.execCommand('styleWithCSS', false, false)
+} catch {}
 const NAV_KEY = 'slack.nav'
 const FOLD_KEY = 'slack.collapsed'
 /** Direct messages listed before "Show more". */
@@ -731,7 +730,8 @@ async function send() {
   const files = attached(key)
   if ((!d.text.trim() && !files.length) || S.sending) return
   const [teamId, channel, threadTs] = key.split(':')
-  const text = d.text.trim() ? encode(d.text, d.tokens) : ''
+  // The box already holds Slack text (formats, links and mention tokens).
+  const text = d.text.trim() ? d.text : ''
   // With files, the same request also carries up to 10 file names: leave room for them.
   if (tooLong(text, files.length ? 55_000 : TEXT_MAX_BYTES)) return
   const sent = d.text
@@ -776,7 +776,7 @@ async function send() {
       // As in Slack, "Also send to" applies to one reply.
       d.broadcast = false
       const field = document.querySelector(`[data-k="${CSS.escape('compose:' + key)}"]`)
-      if (field) field.value = ''
+      if (field) field.replaceChildren()
     }
     S.scroll = 'bottom'
     render()
@@ -830,22 +830,19 @@ function loadThumb(url) {
 }
 
 function startEdit(m) {
-  const { text, tokens } = decode(m.text, ctx())
-  S.editing = { ts: m.ts, text, tokens }
+  // The box is built from the message's Slack text, formats and mentions included.
+  S.editing = { ts: m.ts, text: m.text }
   S.confirmDelete = null
   render()
-  const field = document.querySelector('[data-k="edit"]')
-  if (field) {
-    field.focus()
-    field.setSelectionRange(field.value.length, field.value.length)
-  }
+  const field = fieldEl('edit')
+  if (field) caretToEnd(field)
 }
 
 async function saveEdit() {
   const e = S.editing
   if (!e || !e.text.trim()) return
   const [teamId, channel] = S.conv.key.split(':')
-  const text = encode(e.text, e.tokens)
+  const text = e.text
   if (tooLong(text)) return
   const answer = await run(() => request('message.edit', { teamId, channel, ts: e.ts, text }))
   if (!answer) return
@@ -876,7 +873,8 @@ function holder(field) {
 }
 
 function updatePick(el, field) {
-  const at = mentionAt(el.value, el.selectionStart ?? el.value.length)
+  const c = el ? caretText(el) : null
+  const at = c ? mentionAt(c.node.data.slice(0, c.offset), c.offset) : null
   const t = team()
   if (!at || !t) {
     if (S.pick) {
@@ -886,28 +884,21 @@ function updatePick(el, field) {
     return
   }
   const items = suggest(ctx(), t.convs, at.trigger, at.query)
-  S.pick = items.length ? { field, items, index: 0, start: at.start } : null
+  S.pick = items.length ? { field, items, index: 0, node: c.node, start: at.start } : null
   render()
 }
 
+/** The picked person or channel becomes a pill in the box, sent as its Slack token. */
 function choose(item) {
   const pick = S.pick
   if (!pick) return
-  const el = document.querySelector(`[data-k="${CSS.escape(pick.field)}"]`)
-  const state = holder(pick.field)
-  if (!el || !state) return
-  const label = uniqueLabel(state.tokens, item, ctx())
-  const caret = el.selectionStart ?? el.value.length
-  const value = el.value.slice(0, pick.start) + label + ' ' + el.value.slice(caret)
-  el.value = value
-  state.text = value
-  if (!state.tokens.some((x) => x.label === label)) state.tokens.push({ label, token: item.token })
-  const at = pick.start + label.length + 1
+  const el = fieldEl(pick.field)
+  const c = el ? caretText(el) : null
   S.pick = null
+  if (!c || c.node !== pick.node || c.offset < pick.start) return render()
+  insertChip(c.node, pick.start, c.offset, item.label, item.token)
+  syncField(pick.field)
   render()
-  el.focus()
-  el.setSelectionRange(at, at)
-  autoGrow(el)
 }
 
 /** Arrow keys, Enter and Tab drive an open picker; answers true when it took the key. */
@@ -1337,32 +1328,20 @@ function editor() {
     'div',
     { class: 'editing' },
     formatBar('edit'),
-    h('div', { class: 'compose-wrap' }, picker('edit'),
-      h('textarea', {
-        class: 'compose-field',
+    h(
+      'div',
+      { class: 'compose-wrap' },
+      picker('edit'),
+      richField({
         key: 'edit',
-        keep: true,
-        rows: 1,
-        value: e.text,
-        'aria-label': 'Edit message',
-        // The field is kept across edits of different messages: write to the one edited now.
-        oninput: (ev) => {
-          if (S.editing) S.editing.text = ev.target.value
-          autoGrow(ev.target)
-          if (!settingField) updatePick(ev.target, 'edit')
-        },
-        onkeydown: (ev) => {
-          if (pickKey(ev, 'edit') || formatKey(ev, 'edit')) return
-          if (ev.key === 'Escape') {
-            S.editing = null
-            if (S.linkFor?.field === 'edit') S.linkFor = null
-            render()
-          } else if (ev.key === 'Enter' && !ev.shiftKey && !ev.isComposing) {
-            ev.preventDefault()
-            void saveEdit()
-          }
-        },
-        onblur: () => closePickLater('edit')
+        text: e.text,
+        label: 'Edit message',
+        onEnter: saveEdit,
+        onEscape: () => {
+          S.editing = null
+          if (S.linkFor?.field === 'edit') S.linkFor = null
+          render()
+        }
       })
     ),
     h(
@@ -1452,54 +1431,44 @@ function messageList(messages, opts, newFrom = null) {
 
 // ---------- formatting: bold, italic, strike, code, link ----------
 
-const MARKS = { bold: '*', italic: '_', strike: '~', code: '`' }
-
 function fieldEl(field) {
   return root.querySelector(`[data-k="${CSS.escape(field)}"]`)
 }
 
-/**
- * Applies a new text and selection to a composer or edit field and its state. Only the changed
- * part is replaced, with the browser's own insert, so Cmd/Ctrl+Z can undo it.
- */
-/** True while setField inserts text: its input event must not open the @ / # picker. */
-let settingField = false
-
-function setField(field, el, next) {
+/** The box changed: its Slack text goes to the draft (or the edit), and an emptied box is empty. */
+function syncField(field) {
+  const el = fieldEl(field)
   const state = holder(field)
-  const old = el.value
-  let head = 0
-  while (head < old.length && head < next.value.length && old[head] === next.value[head]) head++
-  let tail = 0
-  while (tail < old.length - head && tail < next.value.length - head && old[old.length - 1 - tail] === next.value[next.value.length - 1 - tail]) tail++
-  el.focus()
-  el.setSelectionRange(head, old.length - tail)
-  let done = false
-  settingField = true
-  try {
-    done = document.execCommand('insertText', false, next.value.slice(head, next.value.length - tail))
-  } catch {}
-  settingField = false
-  if (!done || el.value !== next.value) el.value = next.value
-  if (state) state.text = next.value
-  el.setSelectionRange(next.start, next.end)
-  autoGrow(el)
-  render()
+  if (!el || !state) return
+  if (!el.textContent.replace(/[\u200b\s]/g, '') && !el.querySelector('[data-token], a, code')) el.replaceChildren()
+  state.text = serializeRich(el)
 }
+
+const COMMANDS = { bold: 'bold', italic: 'italic', strike: 'strikeThrough' }
 
 function applyMark(field, kind) {
   const el = fieldEl(field)
   if (!el) return
-  setField(field, el, toggleWrap(el.value, el.selectionStart ?? el.value.length, el.selectionEnd ?? el.value.length, MARKS[kind]))
+  el.focus()
+  if (kind === 'code') toggleCode(el)
+  else document.execCommand(COMMANDS[kind])
+  syncField(field)
+  render()
 }
 
 /** Opens the small URL field for a link on the selected text (or on the URL itself). */
 function startLink(field) {
   const el = fieldEl(field)
   if (!el) return
-  const start = el.selectionStart ?? el.value.length
-  const end = el.selectionEnd ?? el.value.length
-  S.linkFor = { field, start, end, text: el.value.slice(start, end), url: '' }
+  const sel = document.getSelection()
+  let range = sel?.rangeCount ? sel.getRangeAt(0).cloneRange() : null
+  if (!range || !el.contains(range.commonAncestorContainer)) {
+    range = document.createRange()
+    range.selectNodeContents(el)
+    range.collapse(false)
+  }
+  // Plain positions: a live Range would move with the box on the next redraw.
+  S.linkFor = { field, at: { sc: range.startContainer, so: range.startOffset, ec: range.endContainer, eo: range.endOffset }, url: '' }
   render()
   fieldEl('link-url')?.focus()
 }
@@ -1513,30 +1482,24 @@ function addLink() {
     return render()
   }
   const el = fieldEl(l.field)
-  const state = holder(l.field)
-  if (!el || !state) return cancelLink()
-  const value = el.value
-  if (value.slice(l.start, l.end) !== l.text) {
-    S.error = 'The text changed: select the words for the link again.'
-    S.linkFor = null
-    return render()
-  }
-  // Spaces around the selection stay outside the link.
-  const lead = l.text.length - l.text.trimStart().length
-  const trail = l.text.length - l.text.trimEnd().length
-  const start = l.start + lead
-  const end = l.end - trail
-  const chosen = value.slice(start, end)
-  const label = chosen || url
-  const before = value.slice(0, start)
-  const after = value.slice(end)
-  if (!standsAlone(before, label, after)) {
-    S.error = 'Select whole words for a link (not part of a word, and not right after @ or #).'
-    return render()
-  }
   S.linkFor = null
-  state.tokens = [...state.tokens, linkToken(before, label, url)]
-  setField(l.field, el, { value: before + label + after, start: start + label.length, end: start + label.length })
+  if (!el) return render()
+  el.focus()
+  const range = document.createRange()
+  try {
+    range.setStart(l.at.sc, l.at.so)
+    range.setEnd(l.at.ec, l.at.eo)
+  } catch {
+    range.selectNodeContents(el)
+    range.collapse(false)
+  }
+  if (!el.contains(range.commonAncestorContainer)) {
+    range.selectNodeContents(el)
+    range.collapse(false)
+  }
+  insertLink(range, url)
+  syncField(l.field)
+  render()
 }
 
 function cancelLink() {
@@ -1546,13 +1509,12 @@ function cancelLink() {
   if (field) fieldEl(field)?.focus()
 }
 
-/** Slack's shortcuts; true when the key was a format key. Option+Enter adds a line, as Shift+Enter. */
+/** Slack's shortcuts; true when the key was a format key. Shift or Option+Enter adds a line. */
 function formatKey(e, field) {
-  if (e.key === 'Enter' && e.altKey && !e.isComposing) {
+  if (e.key === 'Enter' && (e.altKey || e.shiftKey) && !e.isComposing) {
     e.preventDefault()
-    const el = e.target
-    const a = el.selectionStart ?? el.value.length
-    setField(field, el, { value: el.value.slice(0, a) + '\n' + el.value.slice(el.selectionEnd ?? a), start: a + 1, end: a + 1 })
+    document.execCommand('insertLineBreak')
+    syncField(field)
     return true
   }
   const mod = e.metaKey || e.ctrlKey
@@ -1570,6 +1532,63 @@ function formatKey(e, field) {
     return true
   }
   return false
+}
+
+/**
+ * The rich box: shows formats as they will look in Slack and holds the draft as Slack text.
+ * Paste and drop insert plain text only; files go to `onFiles`.
+ */
+function richField({ key, text, label, placeholder = '', onEnter, onEscape, onFiles }) {
+  return h(
+    'div',
+    {
+      class: 'compose-field rich',
+      contenteditable: 'true',
+      role: 'textbox',
+      'aria-multiline': 'true',
+      'aria-label': label,
+      'data-placeholder': placeholder,
+      key,
+      keep: true,
+      oninput: (e) => {
+        syncField(key)
+        updatePick(e.currentTarget, key)
+        render()
+      },
+      onkeydown: (e) => {
+        if (pickKey(e, key) || formatKey(e, key)) return
+        if (e.key === 'Escape' && onEscape) onEscape()
+        else if (e.key === 'Enter' && !e.isComposing) {
+          e.preventDefault()
+          void onEnter()
+        }
+      },
+      onkeyup: (e) => (e.key === 'ArrowLeft' || e.key === 'ArrowRight') && updatePick(e.currentTarget, key),
+      onclick: (e) => updatePick(e.currentTarget, key),
+      onpaste: (e) => {
+        e.preventDefault()
+        const files = e.clipboardData?.files
+        // A pasted screenshot becomes an attachment, as in Slack.
+        if (files && files.length && onFiles) return onFiles(files)
+        insertPlain(e.clipboardData?.getData('text/plain') ?? '')
+      },
+      ondrop: (e) => {
+        if (hasFiles(e)) return
+        e.preventDefault()
+        const dropped = e.dataTransfer?.getData('text/plain')
+        if (!dropped) return
+        const at = document.caretRangeFromPoint?.(e.clientX, e.clientY)
+        if (at) {
+          const sel = document.getSelection()
+          sel.removeAllRanges()
+          sel.addRange(at)
+        }
+        insertPlain(dropped)
+      },
+      onblur: () => closePickLater(key)
+    },
+    buildRich(text, ctx())
+  )
 }
 
 function formatBar(field) {
@@ -1651,37 +1670,7 @@ function composer(placeholder, extra) {
       picker(field),
       picker$,
       h('button', { class: 'clip', title: 'Attach files', 'aria-label': 'Attach files', disabled: S.sending, onclick: () => picker$.click() }, icon('clip')),
-      h('textarea', {
-        class: 'compose-field',
-        key: field,
-        keep: true,
-        rows: 1,
-        value: d.text,
-        placeholder,
-        'aria-label': 'Message',
-        oninput: (e) => {
-          d.text = e.target.value
-          autoGrow(e.target)
-          if (!settingField) updatePick(e.target, field)
-        },
-        onkeydown: (e) => {
-          if (pickKey(e, field) || formatKey(e, field)) return
-          if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
-            e.preventDefault()
-            void send()
-          }
-        },
-        // A pasted screenshot becomes an attachment, as in Slack.
-        onpaste: (e) => {
-          const pasted = e.clipboardData?.files
-          if (pasted && pasted.length) {
-            e.preventDefault()
-            addFiles(key, pasted)
-          }
-        },
-        onclick: (e) => updatePick(e.target, field),
-        onblur: () => closePickLater(field)
-      }),
+      richField({ key: field, text: d.text, label: 'Message', placeholder, onEnter: send, onFiles: (f) => addFiles(key, f) }),
       h(
         'button',
         { class: 'send', title: 'Send (Enter)', 'aria-label': 'Send', disabled: S.sending || (!d.text.trim() && !files.length), onclick: send },
@@ -2101,6 +2090,11 @@ function render() {
   const active = document.activeElement
   const key = active && active.dataset ? active.dataset.k : undefined
   const sel = key && 'selectionStart' in active ? [active.selectionStart, active.selectionEnd] : null
+  // A rich box keeps its nodes across the redraw: keep its caret range too.
+  const docSel = document.getSelection()
+  // Plain positions, not a Range: a live Range is moved to the removal point when the box moves.
+  const r0 = active?.isContentEditable && docSel?.rangeCount && active.contains(docSel.anchorNode) ? docSel.getRangeAt(0) : null
+  const richRange = r0 ? { sc: r0.startContainer, so: r0.startOffset, ec: r0.endContainer, eo: r0.endOffset } : null
   const oldBody = root.querySelector('[data-k="body"]')
   const scroll = oldBody?.scrollTop ?? 0
   const fromBottom = oldBody ? oldBody.scrollHeight - oldBody.scrollTop - oldBody.clientHeight : 0
@@ -2136,6 +2130,18 @@ function render() {
     if (S.scroll === 'older' || (S.scroll === 'bottom' && (S.nav.screen === 'thread' ? S.thread?.loaded : S.conv?.loaded))) S.scroll = null
   }
   lastScreen = where
+  // Moving the kept box resets its caret even when it keeps the focus: put the range back.
+  if (richRange && richRange.sc.isConnected && richRange.ec.isConnected) {
+    const box = (richRange.sc.nodeType === 1 ? richRange.sc : richRange.sc.parentElement)?.closest('[contenteditable]')
+    if (box && document.activeElement !== box) box.focus()
+    try {
+      const r = document.createRange()
+      r.setStart(richRange.sc, richRange.so)
+      r.setEnd(richRange.ec, richRange.eo)
+      docSel.removeAllRanges()
+      docSel.addRange(r)
+    } catch {}
+  }
   if (key && document.activeElement !== active) {
     const again = root.querySelector(`[data-k="${CSS.escape(key)}"]`)
     if (again && !again.disabled) {
@@ -2145,6 +2151,7 @@ function render() {
           again.setSelectionRange(sel[0], sel[1])
         } catch {}
       }
+
     }
   }
 }

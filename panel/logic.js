@@ -216,8 +216,8 @@ function entity(inner, ctx) {
   }
   if (target.startsWith('!')) {
     const word = target.slice(1)
-    if (word === 'here' || word === 'channel' || word === 'everyone') return { t: 'special', label: '@' + word, me: true }
-    if (word.startsWith('subteam^')) return { t: 'special', label: label || '@group', me: false }
+    if (word === 'here' || word === 'channel' || word === 'everyone') return { t: 'special', label: '@' + word, me: true, token: `<!${word}>` }
+    if (word.startsWith('subteam^')) return { t: 'special', label: label || '@group', me: false, token: `<!${word}>` }
     return { t: 'text', v: label || word }
   }
   const url = unescape(target)
@@ -334,7 +334,7 @@ export function parse(text, ctx) {
 
 // ---------- outgoing text: what was typed to Slack text ----------
 
-const escapeSlack = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+export const escapeSlack = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
 const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 
 const SPECIALS = [

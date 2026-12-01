@@ -87,7 +87,7 @@ test('parse: mentions, channels, links, styles, code, quotes, emoji', () => {
 test('parse: snake_case and 2*3*4 are not styles; @here is highlighted', () => {
   const line = L.parse('use my_var_name and 2*3*4 <!here>', ctx)[0].lines[0]
   assert.ok(!line.some((n) => n.t === 'i' || n.t === 'b'))
-  assert.deepEqual(line.find((n) => n.t === 'special'), { t: 'special', label: '@here', me: true })
+  assert.deepEqual(line.find((n) => n.t === 'special'), { t: 'special', label: '@here', me: true, token: '<!here>' })
 })
 
 test('parse: code fences, quotes, unclosed fence', () => {

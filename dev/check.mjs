@@ -23,6 +23,9 @@ const get = (name) => page.evaluate((n) => window[n] || [], name)
 const focused = () => page.evaluate(() => document.activeElement?.getAttribute('aria-label'))
 const compose = '[aria-label="Message"]'
 const back = () => page.click('.head .back')
+// The message box is a rich editor: its visible text (no marks), and its HTML.
+const composeText = () => page.locator(compose).evaluate((el) => el.innerText.replace(/\u00a0/g, ' ').replace(/\n$/, ''))
+const composeHtml = () => page.locator(compose).innerHTML()
 
 // Connect: a bad token shows the error and keeps the field, a good one opens the workspace.
 await page.goto(url + '#connect')
@@ -231,7 +234,7 @@ await page.keyboard.type('and #gen')
 await page.keyboard.press('Tab')
 await page.keyboard.type('@he')
 await page.keyboard.press('Enter')
-const typed = await page.inputValue(compose)
+const typed = await composeText()
 if (typed !== 'hi @Robin Vale and #general @here ') fail('composer text: ' + JSON.stringify(typed))
 await page.keyboard.press('Shift+Enter')
 await page.keyboard.type('line two')
@@ -239,7 +242,7 @@ await page.keyboard.press('Enter')
 await page.waitForTimeout(300)
 const first = (await get('__sent'))[0]
 if (first?.text !== 'hi <@U2> and <#C1> <!here> \nline two') fail('sent text: ' + JSON.stringify(first?.text))
-if ((await page.inputValue(compose)) !== '') fail('composer not cleared after send')
+if ((await composeText()) !== '') fail('composer not cleared after send')
 if ((await focused()) !== 'Message') fail('composer lost focus after send')
 if (!(await page.isVisible('.msg >> text=line two'))) fail('sent message not shown at once')
 // Slack lists it 1.2 s later: still there after the refreshes, and only once.
@@ -292,46 +295,70 @@ if (pieces.length !== 1 + 7) fail('expected 8 pieces (1 + 7), got ' + pieces.len
 await page.fill(compose, 'x'.repeat(70_000))
 await page.keyboard.press('Enter')
 await page.waitForSelector('text=This message is too long to send from here')
-if ((await page.inputValue(compose)).length !== 70_000) fail('the long message was lost')
+if ((await composeText()).length !== 70_000) fail('the long message was lost')
 await page.fill(compose, '')
 await page.click('.banner [aria-label="Close"]')
 if (await page.isVisible('.chip')) fail('attachment chip still there after send')
 
-// Formatting: Bold wraps the selection; Option+Enter adds a line; a link goes on the chosen word.
-const select = (a, b) => page.locator(compose).evaluate((el, [x, y]) => { el.focus(); el.setSelectionRange(x, y) }, [a, b])
+// Formatting shows as it will look in Slack (no marks in the box); the sent text has Slack's marks.
+// Selects the characters a..b of the box's text.
+const select = (a, b) =>
+  page.locator(compose).evaluate(
+    (el, [x, y]) => {
+      el.focus()
+      const walk = document.createTreeWalker(el, NodeFilter.SHOW_TEXT)
+      const r = document.createRange()
+      let pos = 0
+      let n
+      while ((n = walk.nextNode())) {
+        const len = n.data.length
+        if (pos <= x && x <= pos + len && !r.__s) (r.setStart(n, x - pos), (r.__s = true))
+        if (pos <= y && y <= pos + len) {
+          r.setEnd(n, y - pos)
+          break
+        }
+        pos += len
+      }
+      const sel = document.getSelection()
+      sel.removeAllRanges()
+      sel.addRange(r)
+    },
+    [a, b]
+  )
 await page.fill(compose, 'make this bold')
 await select(5, 9)
 await page.click('[aria-label="Bold (Cmd+B)"]')
-if ((await page.inputValue(compose)) !== 'make *this* bold') fail('bold: ' + (await page.inputValue(compose)))
+if (!(await composeHtml()).includes('<b>this</b>') || (await composeText()) !== 'make this bold') fail('bold: ' + (await composeHtml()))
 await page.keyboard.press('ControlOrMeta+i')
-if ((await page.inputValue(compose)) !== 'make *_this_* bold') fail('italic shortcut: ' + (await page.inputValue(compose)))
+if (!/<b><i>this<\/i><\/b>|<i><b>this<\/b><\/i>/.test(await composeHtml())) fail('italic shortcut: ' + (await composeHtml()))
 await page.keyboard.press('End')
 const before = (await get('__sent')).length
 await page.keyboard.press('Alt+Enter')
 await page.keyboard.type('next line, see doc')
 if ((await get('__sent')).length !== before) fail('Option+Enter sent the message')
-if ((await page.inputValue(compose)) !== 'make *_this_* bold\nnext line, see doc') fail('Option+Enter: ' + JSON.stringify(await page.inputValue(compose)))
-const v = await page.inputValue(compose)
+if ((await composeText()) !== 'make this bold\nnext line, see doc') fail('Option+Enter: ' + JSON.stringify(await composeText()))
+const v = await composeText()
 await select(v.length - 3, v.length)
 await page.click('[aria-label="Link (Cmd+Shift+U)"]')
 await page.fill('[aria-label="Link address"]', 'acme.io/doc')
 await snap('7c-format')
 await page.keyboard.press('Enter')
-if ((await page.inputValue(compose)) !== v) fail('link changed the text: ' + (await page.inputValue(compose)))
+if ((await composeText()) !== v || !(await composeHtml()).includes('href="https://acme.io/doc"')) fail('link: ' + (await composeHtml()))
+await snap('7d-rich')
 await page.keyboard.press('Enter')
 await page.waitForTimeout(300)
 const formatted = (await get('__sent')).at(-1)
-if (formatted?.text !== 'make *_this_* bold\nnext line, see <https://acme.io/doc|doc>') fail('formatted message sent: ' + JSON.stringify(formatted?.text))
+if (!/^make (\*_this_\*|_\*this\*_) bold\nnext line, see <https:\/\/acme\.io\/doc\|doc>$/.test(formatted?.text ?? '')) fail('formatted message sent: ' + JSON.stringify(formatted?.text))
 
-// A link on part of a word is refused with a clear message, not lost.
-await page.fill(compose, 'see docs now')
-await select(4, 7)
-await page.click('[aria-label="Link (Cmd+Shift+U)"]')
-await page.fill('[aria-label="Link address"]', 'acme.io')
-await page.keyboard.press('Enter')
-await page.waitForSelector('text=Select whole words for a link')
-await page.click('[aria-label="Cancel link"]')
-await page.click('.banner [aria-label="Close"]')
+// Pasted text is plain text, never HTML.
+await page.click(compose)
+await page.evaluate(() => {
+  const dt = new DataTransfer()
+  dt.setData('text/html', '<b>bold?</b><img src=x onerror=alert(1)>')
+  dt.setData('text/plain', 'plain <b>text</b>')
+  document.querySelector('[aria-label="Message"]').dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }))
+})
+if ((await composeText()) !== 'plain <b>text</b>' || (await composeHtml()).includes('<img')) fail('paste: ' + (await composeHtml()))
 await page.fill(compose, '')
 
 // Typing survives a poll (every 6 s) with focus and caret.
@@ -339,7 +366,7 @@ await page.click(compose)
 await page.keyboard.type('half typ')
 await page.waitForTimeout(6800)
 await page.keyboard.type('ed')
-if ((await page.inputValue(compose)) !== 'half typed') fail('typing lost across a poll: ' + (await page.inputValue(compose)))
+if ((await composeText()) !== 'half typed') fail('typing lost across a poll: ' + (await composeText()))
 await page.fill(compose, '')
 
 // Links open outside, through Orca.
