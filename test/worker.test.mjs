@@ -87,6 +87,7 @@ function fakeSlack() {
     }
     if (method === 'conversations.info') return json({ ok: true, channel: { id: params.channel, ...(slackState.lastRead?.[params.channel] ? { last_read: slackState.lastRead[params.channel] } : {}) } })
     if (method === 'conversations.mark') return json({ ok: true })
+    if (method === 'chat.getPermalink') return json({ ok: true, permalink: `https://acme.slack.com/archives/${params.channel}/p${params.message_ts.replace('.', '')}` })
     if (method === 'team.info') {
       if (!slackState.teamRead) return json({ ok: false, error: 'missing_scope', needed: 'team:read' })
       return json({ ok: true, team: { id: 'T1', icon: { image_88: 'https://avatars.slack-edge.com/team_88.png' } } })
@@ -814,4 +815,16 @@ test('recent: only your conversations, and channels you left are dropped', async
   ]
   await tick()
   assert.deepEqual(Object.keys((await ask('activity.get', { teamId: 'T1' })).activity.recent), ['C1'])
+})
+
+test('forward: the permalink goes to the chosen conversation, the comment above; a person gets a DM', async () => {
+  const { ask } = fakeOrca()
+  await ask('ws.connect', { token: 'xoxp-acme' })
+  const out = await ask('message.forward', { teamId: 'T1', channel: 'C1', ts: '1.000001', to: 'G1', comment: 'look at this &amp; that' })
+  assert.deepEqual(out, { channel: 'G1', ts: '5.000005' })
+  assert.deepEqual(slackState.posted.at(-1), { channel: 'G1', text: 'look at this &amp; that\nhttps://acme.slack.com/archives/C1/p1000001', unfurl_links: 'true' })
+  await ask('message.forward', { teamId: 'T1', channel: 'C1', ts: '1.000001', toUser: 'U9' })
+  assert.equal(slackState.posted.at(-1).channel, 'D77')
+  assert.equal(slackState.posted.at(-1).text, 'https://acme.slack.com/archives/C1/p1000001')
+  await assert.rejects(ask('message.forward', { teamId: 'T1', channel: 'C1', ts: '1.000001' }), (e) => e.code === 'invalid_params')
 })

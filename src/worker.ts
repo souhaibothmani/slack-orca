@@ -862,6 +862,29 @@ export default function activate(orca: OrcaWorkerApi): void {
     return { message }
   })
 
+  /**
+   * Forward: Slack's public API has no "share message", so the message's permalink is posted in
+   * the other conversation, with the comment above it. Slack shows the original as a preview to
+   * everyone who can see it. A person without a DM yet gets one opened.
+   */
+  orca.panels.handle('message.forward', async ({ teamId, channel, ts, to, toUser, comment }) => {
+    if (!isId(channel) || !isTs(ts)) throw fail('invalid_params', 'Unknown message.')
+    if (!(isId(to) || isId(toUser))) throw fail('invalid_params', 'Choose where to forward it.')
+    const note = typeof comment === 'string' && comment.trim() ? cleanText(comment) : ''
+    const key = await token(teamId)
+    const link = String((await slack(key, 'chat.getPermalink', { channel, message_ts: ts })).permalink ?? '')
+    if (!/^https:\/\//.test(link)) throw fail('action_failed', 'Slack gave no link for this message.')
+    let target = isId(to) ? to : ''
+    if (!target) {
+      const opened = await slack(key, 'conversations.open', { users: toUser })
+      target = String(opened.channel?.id ?? '')
+      if (!isId(target)) throw fail('action_failed', 'Slack did not open the conversation.')
+    }
+    const raw = await slack(key, 'chat.postMessage', { channel: target, text: note ? `${note}\n${link}` : link, unfurl_links: true })
+    orca.panels.post('conv.touched', { teamId, channel: target, threadTs: null })
+    return { channel: target, ts: String(raw.ts ?? '') }
+  })
+
   orca.panels.handle('message.delete', async ({ teamId, channel, ts }) => {
     if (!isId(channel) || !isTs(ts)) throw fail('invalid_params', 'Unknown message.')
     await slack(await token(teamId), 'chat.delete', { channel, ts })

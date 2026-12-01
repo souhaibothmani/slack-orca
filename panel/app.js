@@ -8,6 +8,7 @@ import {
   cmpTs,
   convTitle,
   firstUnread,
+  escapeSlack,
   cleanUrl,
   searchEmoji,
   whoReacted,
@@ -88,6 +89,7 @@ const ICONS = {
   clip: '<path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/>',
   smile: '<circle cx="12" cy="12" r="10"/><path d="M8 14s1.5 2 4 2 4-2 4-2"/><path d="M9 9h.01"/><path d="M15 9h.01"/>',
   right: '<path d="m9 18 6-6-6-6"/>',
+  forward: '<polyline points="15 17 20 12 15 7"/><path d="M4 18v-2a4 4 0 0 1 4-4h12"/>',
   quote:
     '<path d="M16 3a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2 1 1 0 0 1 1 1v1a2 2 0 0 1-2 2 1 1 0 0 0-1 1v2a1 1 0 0 0 1 1 6 6 0 0 0 6-6V5a2 2 0 0 0-2-2z"/><path d="M5 3a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2 1 1 0 0 1 1 1v1a2 2 0 0 1-2 2 1 1 0 0 0-1 1v2a1 1 0 0 0 1 1 6 6 0 0 0 6-6V5a2 2 0 0 0-2-2z"/>',
   bold: '<path d="M6 12h9a4 4 0 0 1 0 8H7a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h7a4 4 0 0 1 0 8"/>',
@@ -178,6 +180,9 @@ const S = {
   teamIcons: {},
   /** "Show N more" under Direct messages is open. */
   allDms: false,
+  /** The Forward window: { m, channel, query, target, comment, sending }; then { channel, title } for the note. */
+  forward: null,
+  forwarded: null,
   menu: false,
   pending: 0,
   error: null,
@@ -831,6 +836,157 @@ function loadThumb(url) {
     .finally(() => render())
 }
 
+// ---------- forward a message ----------
+
+function openForward(m) {
+  S.forward = { m, channel: S.conv?.channel ?? S.nav.channel, query: '', target: null, comment: '', sending: false }
+  render()
+  fieldEl('fwd-q')?.focus()
+}
+
+function closeForward() {
+  S.forward = null
+  render()
+}
+
+/** Where it can go: conversations (most recent first) and people without a DM, matching the search. */
+function forwardTargets(query) {
+  const t = team()
+  if (!t) return []
+  const c = ctx()
+  const { channels, dms } = sections(c, t.convs, query, S.activity.get(S.nav.team)?.recent ?? {})
+  const convs = [...channels, ...dms].sort((a, b) => b.when - a.when).map((x) => ({ kind: 'conv', id: x.conv.id, title: x.conv.kind === 'channel' || x.conv.kind === 'private' ? '#' + x.title : x.title, conv: x.conv }))
+  const ppl = people(c, t.convs, query).map((u) => ({ kind: 'user', id: u.id, title: u.label, user: u }))
+  return [...convs, ...ppl].slice(0, 8)
+}
+
+async function sendForward() {
+  const f = S.forward
+  if (!f?.target || f.sending) return
+  const comment = f.comment.trim() ? escapeSlack(f.comment.trim()) : ''
+  if (comment && tooLong(comment)) return
+  f.sending = true
+  render()
+  const teamId = S.nav.team
+  const answer = await run(() =>
+    request('message.forward', { teamId, channel: f.channel, ts: f.m.ts, ...(f.target.kind === 'conv' ? { to: f.target.id } : { toUser: f.target.id }), ...(comment ? { comment } : {}) })
+  )
+  if (S.forward !== f) return
+  f.sending = false
+  if (!answer) return render()
+  S.forward = null
+  S.forwarded = { channel: answer.channel, title: f.target.title }
+  if (f.target.kind === 'user' && !team()?.convs.some((x) => x.id === answer.channel)) {
+    const now = S.teams.get(teamId)
+    if (now) S.teams.set(teamId, { ...now, convs: [...now.convs, { id: answer.channel, kind: 'dm', name: '', userId: f.target.id }] })
+  }
+  render()
+  setTimeout(() => {
+    if (S.forwarded?.channel === answer.channel) (S.forwarded = null), render()
+  }, 8000)
+}
+
+function forwardedNote() {
+  const f = S.forwarded
+  if (!f) return null
+  return h(
+    'div',
+    { class: 'banner ok' },
+    icon('forward'),
+    h('div', { class: 'msg' }, `Forwarded to ${f.title}`),
+    h('button', { class: 'btn ghost', onclick: () => ((S.forwarded = null), openConv(f.channel)) }, 'Open'),
+    h('button', { class: 'icon-btn', title: 'Close', 'aria-label': 'Close note', onclick: () => ((S.forwarded = null), render()) }, icon('x'))
+  )
+}
+
+function forwardModal() {
+  const f = S.forward
+  if (!f) return null
+  const c = ctx()
+  const results = f.target ? [] : forwardTargets(f.query)
+  const pickTarget = (x) => {
+    f.target = x
+    render()
+    fieldEl('fwd-comment')?.focus()
+  }
+  return h(
+    'div',
+    { class: 'modal-back', onclick: closeForward },
+    h(
+      'div',
+      { class: 'modal', role: 'dialog', 'aria-label': 'Forward message', onclick: (e) => e.stopPropagation() },
+      h('div', { class: 'modal-head' }, h('span', { class: 'grow' }, 'Forward message'), h('button', { class: 'icon-btn', title: 'Close', 'aria-label': 'Close forward', onclick: closeForward }, icon('x'))),
+      h(
+        'div',
+        { class: 'fwd-preview' },
+        h('div', { class: 'fwd-author' }, f.m.botName ?? userLabel(c, f.m.user)),
+        h('div', { class: 'fwd-text' }, preview(f.m.text, c, 160) || (f.m.files.length ? f.m.files.map((x) => x.name).join(', ') : ''))
+      ),
+      f.target
+        ? h(
+            'div',
+            { class: 'fwd-target' },
+            h('span', { class: 'grow' }, 'To ', h('b', {}, f.target.title)),
+            h('button', { class: 'icon-btn', title: 'Change', 'aria-label': 'Change destination', onclick: () => ((f.target = null), render(), fieldEl('fwd-q')?.focus()) }, icon('x'))
+          )
+        : [
+            h(
+              'label',
+              { class: 'filter' },
+              icon('search'),
+              h('input', {
+                key: 'fwd-q',
+                keep: true,
+                value: f.query,
+                placeholder: 'Search channels and people',
+                'aria-label': 'Forward to',
+                oninput: (e) => ((f.query = e.target.value), render()),
+                // A kept field keeps its first handler: read the list for what is typed now.
+                onkeydown: (e) => {
+                  if (e.key !== 'Enter' || !S.forward) return
+                  const best = forwardTargets(S.forward.query)[0]
+                  if (best) {
+                    e.preventDefault()
+                    pickTarget(best)
+                  }
+                }
+              })
+            ),
+            h(
+              'div',
+              { class: 'fwd-list' },
+              results.map((x) =>
+                h(
+                  'button',
+                  { class: 'row', key: `fwd-${x.id}`, onclick: () => pickTarget(x) },
+                  x.conv ? convIcon(x.conv) : avatar(x.id, x.title, true),
+                  h('span', { class: 'name' }, x.title)
+                )
+              ),
+              results.length ? null : h('div', { class: 'empty' }, 'No results.')
+            )
+          ],
+      h('textarea', {
+        class: 'field fwd-comment',
+        key: 'fwd-comment',
+        keep: true,
+        rows: 2,
+        value: f.comment,
+        placeholder: 'Add a message (optional)',
+        'aria-label': 'Message with the forward',
+        oninput: (e) => (f.comment = e.target.value),
+        onkeydown: (e) => e.key === 'Enter' && !e.shiftKey && !e.altKey && !e.isComposing && (e.preventDefault(), sendForward())
+      }),
+      h(
+        'div',
+        { class: 'modal-actions' },
+        h('button', { class: 'btn ghost', onclick: closeForward }, 'Cancel'),
+        h('button', { class: 'btn primary', disabled: !f.target || f.sending, onclick: sendForward }, f.sending ? 'Forwarding…' : 'Forward')
+      )
+    )
+  )
+}
+
 /** The message, as a quote, into the box of this chat or thread, with the caret under it. */
 function quoteMessage(m) {
   const field = 'compose:' + draftKey()
@@ -987,6 +1143,7 @@ function page(head, body, foot, bodyClass = '') {
     head ? h('div', { class: 'head' }, head) : null,
     errorBanner(),
     copiedNote(),
+    forwardedNote(),
     h('div', { class: `body ${bodyClass}`, key: 'body' }, body),
     foot ? h('div', { class: 'foot' }, foot) : null
   )
@@ -1004,8 +1161,25 @@ function errorBanner() {
 }
 
 /** "Link copied", or the link selected in a field when Orca blocks the clipboard. */
-let copiedTimer = null
-async function copyLink(url) {
+/** A small "Copied" label next to the button, for 3 s, outside the redrawn tree. */
+const flash = h('div', { class: 'flash', role: 'status', 'aria-live': 'polite' })
+document.body.append(flash)
+let flashTimer = null
+
+function showFlash(anchor, text) {
+  flash.textContent = text
+  flash.classList.add('on')
+  const r = anchor?.isConnected ? anchor.getBoundingClientRect() : { left: window.innerWidth / 2, top: 60, bottom: 60, width: 0 }
+  const f = flash.getBoundingClientRect()
+  const top = r.top - f.height - 6 >= 4 ? r.top - f.height - 6 : r.bottom + 6
+  const left = Math.min(Math.max(4, r.left + r.width / 2 - f.width / 2), window.innerWidth - f.width - 4)
+  flash.style.top = `${top}px`
+  flash.style.left = `${left}px`
+  clearTimeout(flashTimer)
+  flashTimer = setTimeout(() => flash.classList.remove('on'), 3000)
+}
+
+async function copyLink(url, anchor) {
   if (!url) {
     S.error = 'No Slack link for this workspace.'
     return render()
@@ -1015,21 +1189,21 @@ async function copyLink(url) {
     await navigator.clipboard.writeText(url)
     done = true
   } catch {}
-  S.linkCopied = done ? { ok: true } : { ok: false, url }
-  render()
-  if (!done) {
-    const field = root.querySelector('[data-k="copied-link"]')
-    field?.focus()
-    field?.select()
+  if (done) {
+    showFlash(anchor, 'Copied')
+    return
   }
-  clearTimeout(copiedTimer)
-  if (done) copiedTimer = setTimeout(() => ((S.linkCopied = null), render()), 2000)
+  // The clipboard is blocked here: show the link, selected, to copy by hand.
+  S.linkCopied = { ok: false, url }
+  render()
+  const field = root.querySelector('[data-k="copied-link"]')
+  field?.focus()
+  field?.select()
 }
 
 function copiedNote() {
   const c = S.linkCopied
   if (!c) return null
-  if (c.ok) return h('div', { class: 'banner ok' }, icon('check'), h('div', { class: 'msg' }, 'Link copied'))
   return h(
     'div',
     { class: 'banner ok' },
@@ -1381,9 +1555,10 @@ function message(m, prev, { inThread = false } = {}) {
     iconButton('smile', 'Add reaction', (e) => openEmoji(e, m)),
     !inThread ? iconButton('reply', 'Reply in thread', () => openThread(m.threadTs ?? m.ts)) : null,
     iconButton('quote', 'Quote in your reply', () => quoteMessage(m)),
+    iconButton('forward', 'Forward', () => openForward(m)),
     mine && !m.truncated ? iconButton('edit', 'Edit', () => startEdit(m)) : null,
     mine ? iconButton('trash', 'Delete', () => ((S.confirmDelete = m.ts), (S.editing = null), render()), { cls: 'danger' }) : null,
-    iconButton('link', m.threadTs === m.ts && m.replyCount ? 'Copy link to thread' : 'Copy link', () => copyLink(archiveUrl(ws()?.url, S.conv?.channel, m.ts, m.threadTs))),
+    iconButton('link', m.threadTs === m.ts && m.replyCount ? 'Copy link to thread' : 'Copy link', (e) => copyLink(archiveUrl(ws()?.url, S.conv?.channel, m.ts, m.threadTs), e.currentTarget)),
     iconButton('external', 'Open in Slack', () => open(archiveUrl(ws()?.url, S.conv?.channel, m.ts, m.threadTs)))
   )
   const person = (child, cls) =>
@@ -1414,7 +1589,7 @@ function message(m, prev, { inThread = false } = {}) {
             'div',
             { class: 'replies-row' },
             h('button', { class: 'replies', onclick: () => openThread(m.ts) }, `${m.replyCount} ${m.replyCount === 1 ? 'reply' : 'replies'}`),
-            h('button', { class: 'replies-link', title: 'Copy link to thread', 'aria-label': 'Copy link to thread', onclick: () => copyLink(archiveUrl(ws()?.url, S.conv?.channel, m.ts)) }, icon('link'))
+            h('button', { class: 'replies-link', title: 'Copy link to thread', 'aria-label': 'Copy link to thread', onclick: (e) => copyLink(archiveUrl(ws()?.url, S.conv?.channel, m.ts), e.currentTarget) }, icon('link'))
           )
         : null,
       S.confirmDelete === m.ts
@@ -2081,7 +2256,7 @@ function threadScreen() {
     h('span', { class: 'title' }, 'Thread', h('span', { class: 'sub' }, where)),
     h('div', { class: 'spacer' }),
     iconButton('refresh', 'Refresh', () => refreshThread(), { disabled: busy(), spin: busy() }),
-    iconButton('link', 'Copy link to thread', () => copyLink(archiveUrl(ws()?.url, S.nav.channel, S.nav.thread))),
+    iconButton('link', 'Copy link to thread', (e) => copyLink(archiveUrl(ws()?.url, S.nav.channel, S.nav.thread), e.currentTarget)),
     iconButton('external', 'Open in Slack', () => open(archiveUrl(ws()?.url, S.nav.channel, S.nav.thread, S.nav.thread)))
   ]
   const body = []
@@ -2146,20 +2321,19 @@ function render() {
   const kept = new Map()
   if (same) for (const el of root.querySelectorAll('[data-keep]')) kept.set(el.dataset.k, el)
   const next = screen()
-  for (const fresh of next.querySelectorAll('[data-keep]')) {
+  // Windows over the page (Forward, the image view) are redrawn with it, their fields kept too.
+  const layers = [next, forwardModal(), lightbox()].filter(Boolean)
+  for (const fresh of layers.flatMap((l) => [...l.querySelectorAll('[data-keep]')])) {
     const old = kept.get(fresh.dataset.k)
     if (!old || old.tagName !== fresh.tagName) continue
     if (old !== active && old.value !== fresh.value) old.value = fresh.value
     old.disabled = fresh.disabled
     fresh.replaceWith(old)
   }
-  root.replaceChildren(next)
+  root.replaceChildren(...layers)
+  if (layers.length > 1) next.inert = true
   if (tooltip.classList.contains('on')) showTip(root.querySelector('[data-tip]:hover') ?? root.querySelector('[data-tip]:focus-visible'))
-  const box = lightbox()
-  if (box) {
-    next.inert = true
-    root.append(box)
-  }
+
   for (const el of root.querySelectorAll('textarea')) autoGrow(el)
   const body = root.querySelector('[data-k="body"]')
   if (body) {
@@ -2269,6 +2443,7 @@ document.addEventListener('scroll', hideTip, true)
 // Esc closes the full-screen image.
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && S.lightbox) closeLightbox()
+  else if (e.key === 'Escape' && S.forward) closeForward()
 })
 
 // A click anywhere else closes the workspace menu, the profile card and the emoji picker.

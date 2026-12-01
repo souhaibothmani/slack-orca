@@ -30,6 +30,11 @@ declare module 'orca' {
     }
     'message.edit': { input: { teamId: string; channel: string; ts: string; text: string }; output: { message: SlackMessage } }
     'message.delete': { input: { teamId: string; channel: string; ts: string }; output: { ok: true } }
+    /** Posts the message's permalink in `to` (or a DM with `toUser`), with `comment` (Slack text) above. */
+    'message.forward': {
+      input: { teamId: string; channel: string; ts: string; to?: string; toUser?: string; comment?: string }
+      output: { channel: string; ts: string }
+    }
     /** The last new-activity answer of a workspace (null before the first search), and every badge. */
     'activity.get': { input: { teamId: string }; output: { activity: Activity | null; totals: Record<string, Totals> } }
     /** Read up to `ts`: in the plugin, and in Slack (conversations.mark). */

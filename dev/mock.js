@@ -121,6 +121,7 @@ const answers = {
     history.D9 = []
     return { conv }
   },
+  'message.forward': (p) => ((window.__forwards = (window.__forwards || []).concat([p])), { channel: p.to ?? 'D9', ts: `${now}.777777` }),
   'reaction.set': (p) => ((window.__reactions = (window.__reactions || []).concat([p])), { ok: true }),
   'file.thumb': () => ({ dataUrl: 'data:image/svg+xml;base64,' + svg }),
   'upload.chunk': (p) => ((window.__chunks = (window.__chunks || []).concat([p.uploadId])), { ok: true }),

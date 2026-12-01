@@ -129,7 +129,8 @@ await snap('4-conversation')
 // Copy link: the thread's link, or the link selected in a field when the clipboard is blocked.
 await page.locator('.msg', { hasText: 'Can we move the review' }).hover()
 await page.click('.replies-link')
-await page.waitForSelector('text=Link copied').catch(() => page.waitForSelector('[aria-label="Slack link"]'))
+await page.waitForSelector('.flash.on >> text=Copied').catch(() => page.waitForSelector('[aria-label="Slack link"]'))
+if (await page.isVisible('text=Link copied')) fail('a banner shows instead of the small Copied label')
 const linkField = await page.$('[aria-label="Slack link"]')
 if (linkField) {
   const link = await linkField.inputValue()
@@ -376,6 +377,26 @@ await page.keyboard.press('Enter')
 await page.waitForTimeout(300)
 const quoted = (await get('__sent')).at(-1)?.text ?? ''
 if (quoted !== '&gt; Can we move the review to 3pm? <!here>\nYes, 3pm works') fail('quote reply sent: ' + JSON.stringify(quoted))
+
+// Forward: choose where, add a note, send; a note says where it went, with Open.
+const toForward = page.locator('.msg', { hasText: 'Can we move the review' }).first()
+await toForward.hover()
+await toForward.locator('[aria-label="Forward"]').click()
+await page.waitForSelector('.modal >> text=Forward message')
+await page.fill('[aria-label="Forward to"]', 'gen')
+await page.keyboard.press('Enter')
+await page.waitForSelector('.fwd-target >> text=#general')
+await page.fill('[aria-label="Message with the forward"]', 'see this & that')
+await snap('7f-forward')
+await page.click('.modal-actions >> text=Forward')
+await page.waitForSelector('text=Forwarded to #general')
+const fwd = (await get('__forwards')).at(-1)
+if (fwd?.to !== 'C1' || fwd.comment !== 'see this &amp; that' || !fwd.ts) fail('forward sent: ' + JSON.stringify(fwd))
+await page.click('.banner >> text=Open')
+await page.waitForSelector('.head .title >> text=general')
+await back()
+await page.click('.row >> text=web-dev')
+await page.waitForSelector('text=Thanks!')
 
 // Pasted text is plain text, never HTML.
 await page.click(compose)
