@@ -1984,6 +1984,8 @@ function showTip(chip) {
   tooltip.querySelector('.tip-emoji').textContent = chip.dataset.tipEmoji ?? ''
   tooltip.querySelector('.tip-text').textContent = chip.dataset.tip
   tooltip.classList.add('on')
+  // Measured at the left edge, so its width is not squeezed by where it was last time.
+  tooltip.style.left = '0px'
   const r = chip.getBoundingClientRect()
   const t = tooltip.getBoundingClientRect()
   const gap = 6
@@ -2004,6 +2006,9 @@ document.addEventListener('mouseover', (e) => {
 })
 document.addEventListener('focusin', (e) => (e.target.closest?.('[data-tip]') ? showTip(e.target.closest('[data-tip]')) : hideTip()))
 document.addEventListener('focusout', hideTip)
+// The pointer left the panel straight from a chip, or the window lost focus.
+document.addEventListener('mouseout', (e) => !e.relatedTarget && hideTip())
+window.addEventListener('blur', hideTip)
 document.addEventListener('scroll', hideTip, true)
 
 // Esc closes the full-screen image.
