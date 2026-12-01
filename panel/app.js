@@ -1345,7 +1345,7 @@ function editor() {
         oninput: (ev) => {
           if (S.editing) S.editing.text = ev.target.value
           autoGrow(ev.target)
-          updatePick(ev.target, 'edit')
+          if (!settingField) updatePick(ev.target, 'edit')
         },
         onkeydown: (ev) => {
           if (pickKey(ev, 'edit') || formatKey(ev, 'edit')) return
@@ -1458,6 +1458,9 @@ function fieldEl(field) {
  * Applies a new text and selection to a composer or edit field and its state. Only the changed
  * part is replaced, with the browser's own insert, so Cmd/Ctrl+Z can undo it.
  */
+/** True while setField inserts text: its input event must not open the @ / # picker. */
+let settingField = false
+
 function setField(field, el, next) {
   const state = holder(field)
   const old = el.value
@@ -1468,9 +1471,11 @@ function setField(field, el, next) {
   el.focus()
   el.setSelectionRange(head, old.length - tail)
   let done = false
+  settingField = true
   try {
     done = document.execCommand('insertText', false, next.value.slice(head, next.value.length - tail))
   } catch {}
+  settingField = false
   if (!done || el.value !== next.value) el.value = next.value
   if (state) state.text = next.value
   el.setSelectionRange(next.start, next.end)
@@ -1653,7 +1658,7 @@ function composer(placeholder, extra) {
         oninput: (e) => {
           d.text = e.target.value
           autoGrow(e.target)
-          updatePick(e.target, field)
+          if (!settingField) updatePick(e.target, field)
         },
         onkeydown: (e) => {
           if (pickKey(e, field) || formatKey(e, field)) return

@@ -718,8 +718,12 @@ export default function activate(orca: OrcaWorkerApi): void {
         const url = icon && !icon.image_default ? icon.image_88 || icon.image_68 || icon.image_44 : null
         if (typeof url === 'string' && AVATAR_HOST.test(url)) data = await fetchAvatar(url)
       } catch (error) {
-        // Without team:read (missing_scope) the letters stay; nothing to tell the person.
-        if ((error as Fail).code !== 'not_permitted' && (error as Fail).slack !== 'missing_scope') orca.log(`team.info ${ws.teamId}: ${(error as Error).message}`)
+        // Without team:read (missing_scope) the letters stay for a day. Any other error (network,
+        // rate limit) is not an answer: keep what was there and ask again next time.
+        if ((error as Fail).slack !== 'missing_scope') {
+          orca.log(`team.info ${ws.teamId}: ${(error as Error).message}`)
+          return entry?.data ?? null
+        }
       }
       entry = { data, at: Date.now() }
       if ((await list()).some((w) => w.teamId === ws.teamId)) await orca.storage.set(key, entry as unknown as never).catch(() => undefined)
