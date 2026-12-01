@@ -87,15 +87,15 @@ function fakeSlack() {
   }
 }
 
-function fakeOrca({ keychain = true } = {}) {
+function fakeOrca({ keychain = true, storage: shared, secrets: sharedSecrets } = {}) {
   const handlers = {}
   const shown = []
   // The worker starts its own 20 s search loop: capture it, tests call it by hand.
   const timers = []
   const realInterval = globalThis.setInterval
   const realTimeout = globalThis.setTimeout
-  const storage = new Map()
-  const secrets = new Map()
+  const storage = shared ?? new Map()
+  const secrets = sharedSecrets ?? new Map()
   const posts = []
   const orca = {
     host: {
@@ -616,4 +616,22 @@ test('Segna come letti: Nuovi read here and in Slack, Thread read here', async (
   assert.deepEqual([activity.convs, activity.threads], [[], []])
   assert.deepEqual(calls.filter((c) => c.method === 'conversations.mark').map((c) => c.params), [{ channel: 'D1', ts: '600.000001' }])
   await assert.rejects(ask('activity.readAll', { teamId: 'T1', part: 'all' }), (e) => e.code === 'invalid_params')
+})
+
+test('Slack channel read marks found on the first look survive a worker restart', async () => {
+  const first = fakeOrca()
+  await first.ask('ws.connect', { token: 'xoxp-acme' })
+  slackState.lastRead = { C1: '700.000001' }
+  slackState.matches = [
+    { channel: { id: 'C1' }, ts: '650.000001', user: 'U2', text: 'read in Slack' },
+    { channel: { id: 'C1' }, ts: '750.000001', user: 'U2', text: 'unread in Slack' }
+  ]
+  await first.tick()
+  const before = (await first.ask('activity.get', { teamId: 'T1' })).activity.convs.map((x) => [x.channel, x.count])
+  assert.deepEqual(before, [['C1', 1]])
+  // A new worker: Slack's marks are gone from memory, and channels are not asked again.
+  const again = fakeOrca({ storage: first.storage, secrets: first.secrets })
+  await again.tick()
+  const after = (await again.ask('activity.get', { teamId: 'T1' })).activity.convs.map((x) => [x.channel, x.count])
+  assert.deepEqual(after, before)
 })

@@ -254,6 +254,8 @@ export function baseline(hits: Hit[], state: ActivityState, slackRead: Record<st
   const next: ActivityState = { seen: { ...state.seen }, threadSeen: { ...state.threadSeen }, notified: [...state.notified], baselined: true, v: STATE_VERSION }
   const participated = new Set(hits.filter((h) => h.user === selfId).map((h) => `${h.channel}:${h.threadTs ?? h.ts}`))
   const since = (now - FRESH_THREAD_MS) / 1000
+  // Slack's mark becomes the plugin's own, so it survives a worker restart (Slack's are only in memory).
+  for (const [channel, ts] of Object.entries(slackRead)) if (ts) next.seen[channel] = maxTs(next.seen[channel], ts)
   for (const h of hits) {
     if (isReply(h)) {
       const key = `${h.channel}:${h.threadTs}`
@@ -894,14 +896,18 @@ export default function activate(orca: OrcaWorkerApi): void {
     }
     await saveState(teamId)
     await publish(teamId, activities.get(teamId)?.error ?? null)
+    // Read in Slack too, in the background: the panel need not wait for up to 40 calls.
     if (part === 'convs')
-      for (const item of items.slice(0, 40)) {
-        try {
-          await slack(key, 'conversations.mark', { channel: item.channel, ts: item.latestTs })
-        } catch (error) {
-          if ((error as Fail).code === 'rate_limited') break
+      void (async () => {
+        for (const item of items.slice(0, 40)) {
+          try {
+            await slack(key, 'conversations.mark', { channel: item.channel, ts: item.latestTs })
+          } catch (error) {
+            orca.log(`conversations.mark ${item.channel}: ${(error as Error).message}`)
+            if ((error as Fail).code === 'rate_limited') break
+          }
         }
-      }
+      })()
     return { ok: true as const }
   })
 

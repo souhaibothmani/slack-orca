@@ -178,11 +178,18 @@ const favoritesOf = (teamId) => (Array.isArray(S.favorites[teamId]) ? S.favorite
 async function toggleFavorite(e, channel) {
   e.stopPropagation()
   const teamId = S.nav.team
-  const now = favoritesOf(teamId)
-  const next = now.includes(channel) ? now.filter((id) => id !== channel) : [...now, channel]
-  S.favorites = { ...S.favorites, [teamId]: next }
+  const was = favoritesOf(teamId).includes(channel)
+  const flip = (all) => {
+    const list = Array.isArray(all[teamId]) ? all[teamId] : []
+    return { ...all, [teamId]: was ? list.filter((id) => id !== channel) : [...list.filter((id) => id !== channel), channel] }
+  }
+  S.favorites = flip(S.favorites)
   render()
   try {
+    // Another panel may have changed them meanwhile: apply this one change to what is stored now.
+    const stored = await orca.storage.get(FAV_KEY)
+    S.favorites = flip(stored && typeof stored === 'object' && !Array.isArray(stored) ? stored : {})
+    render()
     await orca.storage.set(FAV_KEY, S.favorites)
   } catch (error) {
     S.error = `Preferiti non salvati: ${error?.message ?? error}`
@@ -1276,12 +1283,17 @@ function wsMenu() {
 
 function convRow(c, title, unread) {
   const fav = favoritesOf(S.nav.team).includes(c.id)
+  // Two sibling buttons, the chat and the star: each one reachable and pressable on its own.
   return h(
     'div',
-    { class: `row${c.kind === 'dm' || c.kind === 'group' ? ' dm' : ''}${unread ? ' unread' : ''}`, key: `c-${c.id}`, role: 'button', tabindex: '0', onclick: () => openConv(c.id), onkeydown: (e) => e.key === 'Enter' && openConv(c.id) },
-    convIcon(c),
-    h('span', { class: 'name' }, title),
-    unread ? badge(unread.count, unread.mention) : null,
+    { class: `row-wrap${unread ? ' unread' : ''}`, key: `c-${c.id}` },
+    h(
+      'button',
+      { class: `row${c.kind === 'dm' || c.kind === 'group' ? ' dm' : ''}${unread ? ' unread' : ''}`, onclick: () => openConv(c.id) },
+      convIcon(c),
+      h('span', { class: 'name' }, title),
+      unread ? badge(unread.count, unread.mention) : null
+    ),
     h(
       'button',
       { class: `star${fav ? ' on' : ''}`, title: fav ? 'Togli dai preferiti' : 'Aggiungi ai preferiti', 'aria-label': `${fav ? 'Togli dai preferiti' : 'Aggiungi ai preferiti'} ${title}`, onclick: (e) => toggleFavorite(e, c.id) },
@@ -1578,3 +1590,7 @@ orca.plugin.on('conv.touched', ({ teamId, channel }) => {
 render()
 void loadWorkspaces()
 void loadFavorites()
+// Favourites changed in another panel.
+try {
+  orca.storage.onDidChange?.(({ key }) => key === FAV_KEY && void loadFavorites())
+} catch {}

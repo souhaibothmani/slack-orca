@@ -1317,25 +1317,37 @@ button.reaction:hover {
 
 /* ---------- favourites and "Segna come letti" ---------- */
 
-.row {
-  cursor: pointer;
+.row-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+  border-radius: 6px;
 }
 
-.row:focus-visible {
-  outline: 2px solid var(--primary);
-  outline-offset: -2px;
+.row-wrap:hover {
+  background: var(--hover);
+}
+
+.row-wrap .row {
+  flex: 1;
+  min-width: 0;
+  padding-right: 28px;
+}
+
+.row-wrap .row:hover {
+  background: none;
 }
 
 .star {
+  position: absolute;
+  right: 6px;
   display: inline-flex;
-  flex: none;
-  margin-left: auto;
   padding: 2px;
   color: var(--muted);
   opacity: 0;
 }
 
-.row:hover .star,
+.row-wrap:hover .star,
 .star:focus-visible,
 .star.on {
   opacity: 1;
@@ -1354,9 +1366,6 @@ button.reaction:hover {
   fill: currentColor;
 }
 
-.row .badge + .star {
-  margin-left: 4px;
-}
 
 .section.with-action {
   display: flex;

@@ -64,13 +64,20 @@ if (!(await get('__readAll')).includes('threads') || (await page.isVisible('.sec
 await page.hover('.row >> text=leadership')
 await page.click('[aria-label="Aggiungi ai preferiti leadership"]')
 await page.waitForSelector('.section.fold >> text=Preferiti')
-const favRows = await page.locator('.section.fold:has-text("Preferiti") + .row .name').allTextContents()
+const favRows = await page.locator('.section.fold:has-text("Preferiti") + .row-wrap .name').allTextContents()
 if (favRows[0] !== 'leadership') fail('Preferiti: ' + JSON.stringify(favRows))
 await page.reload()
 await page.waitForSelector('.section.fold >> text=Preferiti')
 await snap('1b-favorites')
 if ((await page.locator('.row >> text=leadership').count()) !== 1) fail('a favourite is listed twice')
 if (!(await page.isVisible('text=143 messaggi recenti'))) fail('footer does not show the scanned count')
+// The star works from the keyboard and does not open the chat.
+await page.focus('[aria-label="Aggiungi ai preferiti Sofia"]')
+await page.keyboard.press('Enter')
+await page.waitForTimeout(150)
+if (!(await page.isVisible('.section.fold >> text=Canali'))) fail('Enter on the star left the home screen')
+if (!(await page.isVisible('[aria-label="Togli dai preferiti Sofia"]'))) fail('Enter on the star did not make Sofia a favourite')
+await page.click('[aria-label="Togli dai preferiti Sofia"]')
 
 // Sections fold like Slack's.
 await page.click('.section.fold >> text=Canali')
