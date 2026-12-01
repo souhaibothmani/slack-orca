@@ -55,6 +55,20 @@ Limits of this way:
 
 An open chat also asks for its newest messages every 6 s while the panel is visible.
 
+## Update (keeps your workspaces)
+
+Orca has no Update button for a plugin installed from a Git URL. Do **not** use Remove: it deletes
+the plugin's data folder (workspaces, tokens, favourites, cache). In a terminal on the machine
+that runs Orca:
+
+```sh
+orca plugin list                                   # the plugin key, e.g. souhaibothmani.slack-orca
+orca plugin update souhaibothmani.slack-orca       # fetches the newest commit, keeps the data
+orca plugin update souhaibothmani.slack-orca --approve ap1-…   # only if it asks for approval
+```
+
+Then close and open the panel. The plugin page shows the new version.
+
 ## Set up: one Slack app per workspace
 
 Slack limits apps that are installed in more than one workspace without Marketplace approval:
