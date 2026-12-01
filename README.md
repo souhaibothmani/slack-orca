@@ -10,6 +10,10 @@ Slack in Orca's right sidebar, as yourself. Two screens:
    - **Favourites**: the star on a channel or DM (on hover) moves it here, on top, as Slack's
      starred section. Kept in the plugin's storage, per workspace.
    - **Channels** and **Direct messages**, folding like Slack's sections; unread ones in bold.
+   - **Muted channels**: the bell (on hover) mutes a channel. It moves to this folded section at
+     the bottom, gets no badge and leaves **New**; a message with @you still shows (@here and
+     @channel do not), and so do threads you are in. Kept in the plugin, per workspace: Slack's own mute list is not in its public API,
+     so a channel muted in Slack is not muted here (and the other way round).
    - **Mark as read** on New and Thread clears them (New also in Slack).
    - **Search channels and people** finds conversations, and people you have no DM with yet (**People**).
 2. **Chat**: the messages, newest at the bottom, grouped by author like Slack. Mentions, links,
@@ -18,7 +22,10 @@ Slack in Orca's right sidebar, as yourself. Two screens:
    message to react, reply in a thread, open it in Slack, or edit and delete your own. A thread
    opens inside this screen; **Also send to #channel** broadcasts your reply. The 👥 button in
    the header lists the members (search, click to write). A click on an image opens it over the
-   whole panel (Esc closes it). People show their Slack profile picture.
+   whole panel (Esc closes it). People show their Slack profile picture. A voice clip plays in
+   the message (speed 1×, 1.2×, 1.5×, 2×, kept between starts) with Slack's transcript in italic
+   under it; **Show full transcript** loads the rest. A YouTube or article link shows a card with
+   its picture; a click opens it in the browser (Orca's frame cannot embed a video player).
 
 ## What is kept between starts
 
@@ -97,7 +104,8 @@ mpim:write reactions:write files:read files:write`, and optionally `team:read`.
 `channels:write`, `groups:write`, `im:write` and `mpim:write` are what Slack asks for marking as
 read and opening DMs. They also allow creating and archiving channels; the plugin never does.
 
-`team:read` is optional: with it the switcher shows the workspace's logo, without it the letters.
+`team:read` is optional: with it the switcher shows the workspace's logo, without it the letters
+(the plugin asks again every hour, so a logo shows soon after the permission is added).
 To add it to an app made before: OAuth & Permissions → User Token Scopes → add `team:read` →
 Reinstall, then paste the token again with **Add workspace** (the workspace keeps its data).
 
@@ -110,7 +118,9 @@ Reinstall, then paste the token again with **Add workspace** (the workspace keep
   (your desktop), not on an SSH host. The token goes only to `slack.com/api` and `files.slack.com`.
 - `src/protocol.ts`: the request and event types both sides share.
 
-Images: the worker fetches the thumbnail with the token and hands the panel a `data:` URL. Uploads:
+Images: the worker fetches the thumbnail with the token and hands the panel a `data:` URL. Voice
+clips: the worker downloads the file with the token (up to 30 MB) and hands it over in pieces; the
+panel plays it from a `blob:` URL. Link card pictures are public, fetched without the token. Uploads:
 the panel sends the file to the worker in pieces, then the worker uses `files.getUploadURLExternal`
 and `files.completeUploadExternal`.
 

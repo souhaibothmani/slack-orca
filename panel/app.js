@@ -89,6 +89,10 @@ const ICONS = {
   clip: '<path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/>',
   smile: '<circle cx="12" cy="12" r="10"/><path d="M8 14s1.5 2 4 2 4-2 4-2"/><path d="M9 9h.01"/><path d="M15 9h.01"/>',
   right: '<path d="m9 18 6-6-6-6"/>',
+  mute: '<path d="M8.7 3A6 6 0 0 1 18 8a21.3 21.3 0 0 0 .6 5"/><path d="M17 17H3s3-2 3-9a4.67 4.67 0 0 1 .3-1.7"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/><path d="m2 2 20 20"/>',
+  bell: '<path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/><path d="M3.26 15.33A1 1 0 0 0 4 17h16a1 1 0 0 0 .74-1.67C19.41 13.96 18 12.5 18 8A6 6 0 0 0 6 8c0 4.5-1.41 5.96-2.74 7.33"/>',
+  play: '<polygon points="6 3 20 12 6 21 6 3"/>',
+  pause: '<rect x="14" y="4" width="4" height="16" rx="1"/><rect x="6" y="4" width="4" height="16" rx="1"/>',
   forward: '<polyline points="15 17 20 12 15 7"/><path d="M4 18v-2a4 4 0 0 1 4-4h12"/>',
   quote:
     '<path d="M16 3a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2 1 1 0 0 1 1 1v1a2 2 0 0 1-2 2 1 1 0 0 0-1 1v2a1 1 0 0 0 1 1 6 6 0 0 0 6-6V5a2 2 0 0 0-2-2z"/><path d="M5 3a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2 1 1 0 0 1 1 1v1a2 2 0 0 1-2 2 1 1 0 0 0-1 1v2a1 1 0 0 0 1 1 6 6 0 0 0 6-6V5a2 2 0 0 0-2-2z"/>',
@@ -183,6 +187,12 @@ const S = {
   /** The Forward window: { m, channel, query, target, comment, sending }; then { channel, title } for the note. */
   forward: null,
   forwarded: null,
+  /** Playback speed for audio, kept in this browser. */
+  speed: loadSpeed(),
+  /** vtt url -> full transcript text, or 'loading'. */
+  transcripts: new Map(),
+  /** Preview image url -> data: URL, 'loading' or 'error'. */
+  previewImgs: new Map(),
   menu: false,
   pending: 0,
   error: null,
@@ -219,6 +229,29 @@ async function loadFavorites() {
     const saved = await orca.storage.get(FAV_KEY)
     if (saved && typeof saved === 'object' && !Array.isArray(saved)) S.favorites = saved
   } catch {}
+  render()
+}
+
+/** Muted channels of a workspace: the worker keeps them (it leaves them out of New and the badges). */
+const mutedOf = (teamId) => new Set(S.activity.get(teamId)?.muted ?? [])
+
+async function toggleMute(e, channel) {
+  e.stopPropagation()
+  const teamId = S.nav.team
+  const a = S.activity.get(teamId)
+  const muted = !mutedOf(teamId).has(channel)
+  // Shown at once; the worker's answer (and its new New list) follows.
+  if (a) S.activity.set(teamId, { ...a, muted: muted ? [...a.muted, channel] : a.muted.filter((id) => id !== channel) })
+  render()
+  try {
+    const answer = await request('conv.mute', { teamId, channel, muted })
+    const now = S.activity.get(teamId)
+    if (now) S.activity.set(teamId, { ...now, muted: answer.muted })
+  } catch (error) {
+    const now = S.activity.get(teamId)
+    if (now) S.activity.set(teamId, { ...now, muted: muted ? now.muted.filter((id) => id !== channel) : [...now.muted, channel] })
+    S.error = `Not ${muted ? 'muted' : 'unmuted'}: ${error?.message ?? error}`
+  }
   render()
 }
 
@@ -263,6 +296,17 @@ async function readAll(part) {
   await run(() => request('activity.readAll', { teamId, part }))
 }
 
+const SPEEDS = [1, 1.2, 1.5, 2]
+
+function loadSpeed() {
+  try {
+    const v = Number(localStorage.getItem('slack.speed'))
+    return SPEEDS.includes(v) ? v : 1
+  } catch {
+    return 1
+  }
+}
+
 function loadFolded() {
   try {
     return JSON.parse(localStorage.getItem(FOLD_KEY) || '{}') || {}
@@ -271,8 +315,11 @@ function loadFolded() {
   }
 }
 
+/** Muted channels start folded, as Slack keeps them out of the way. */
+const isFolded = (section) => (section === 'muted' ? S.folded.muted !== false : Boolean(S.folded[section]))
+
 function fold(section) {
-  S.folded = { ...S.folded, [section]: !S.folded[section] }
+  S.folded = { ...S.folded, [section]: !isFolded(section) }
   try {
     localStorage.setItem(FOLD_KEY, JSON.stringify(S.folded))
   } catch {}
@@ -299,6 +346,12 @@ function sendFocus() {
 function go(nav) {
   // The copy-by-hand link belongs to the screen it came from.
   if (nav.team !== S.nav.team || nav.screen === 'home') S.linkCopied = null
+  if (nav.team !== S.nav.team || nav.channel !== S.nav.channel || nav.screen !== S.nav.screen || nav.thread !== S.nav.thread) {
+    if (nav.team !== S.nav.team || nav.channel !== S.nav.channel) askedImgs.clear()
+    // The controls leave the screen: so does the sound, also a clip still downloading.
+    wantedAudio = null
+    audioEl.pause()
+  }
   S.nav = nav
   queueMicrotask(sendFocus)
   S.menu = false
@@ -366,9 +419,15 @@ async function loadActivity(teamId) {
 }
 
 /** Unread count and mention per conversation of the open workspace, for bold rows and badges. */
+/** What is under New: a channel muted a moment ago leaves at once, before the worker's next list. */
+function newConvs() {
+  const muted = mutedOf(S.nav.team)
+  return (S.activity.get(S.nav.team)?.convs ?? []).filter((x) => x.mention || !muted.has(x.channel))
+}
+
 function unreadByChannel() {
   const out = new Map()
-  for (const item of S.activity.get(S.nav.team)?.convs ?? []) out.set(item.channel, item)
+  for (const item of newConvs()) out.set(item.channel, item)
   return out
 }
 
@@ -425,6 +484,7 @@ async function loadIcons() {
   const answer = await request('ws.icons', undefined, { timeoutMs: 60_000 }).catch(() => null)
   if (!answer) return
   S.teamIcons = answer.icons
+  S.iconsLoaded = true
   render()
 }
 
@@ -826,8 +886,15 @@ function keepThumb(url, value) {
   while (S.thumbs.size > THUMBS_KEPT) S.thumbs.delete(S.thumbs.keys().next().value)
 }
 
+/**
+ * Pictures asked for on this screen: one dropped from the cache while still shown is not asked
+ * again until the screen changes, so a chat with many pictures never asks in a loop.
+ */
+const askedImgs = new Set()
+
 function loadThumb(url) {
-  if (S.thumbs.has(url)) return
+  if (S.thumbs.has(url) || askedImgs.has(url)) return
+  askedImgs.add(url)
   keepThumb(url, 'loading')
   const teamId = S.nav.team
   request('file.thumb', { teamId, url })
@@ -1474,13 +1541,196 @@ function lightbox() {
   )
 }
 
+// ---------- audio: one player for the panel, outside the redrawn tree ----------
+// A redraw takes nodes out of the page, and a media element out of the page pauses: so the one
+// <audio> lives on <body>, and each message only draws its controls.
+
+const audioEl = document.createElement('audio')
+audioEl.preload = 'auto'
+document.body.append(audioEl)
+/** download url -> blob: URL of the downloaded file, or 'loading' / 'error'. */
+const audioSrc = new Map()
+let audioUrl = null
+
+function bytesOf(b64) {
+  const s = atob(b64)
+  const out = new Uint8Array(s.length)
+  for (let i = 0; i < s.length; i++) out[i] = s.charCodeAt(i)
+  return out
+}
+
+/** Downloads (in pieces, through the worker) once; then plays, or pauses when it is playing. */
+/** The clip clicked last: a download that ends after another click does not take over. */
+let wantedAudio = null
+
+async function playAudio(f) {
+  wantedAudio = f.download
+  if (audioUrl === f.download && audioEl.src) {
+    if (audioEl.paused) audioEl.play().catch(() => undefined)
+    else audioEl.pause()
+    return
+  }
+  let src = audioSrc.get(f.download)
+  if (src === 'loading') return
+  if (!src || src === 'error') {
+    audioSrc.set(f.download, 'loading')
+    render()
+    try {
+      const meta = await request('file.fetch', { teamId: S.nav.team, url: f.download }, { timeoutMs: 90_000 })
+      const parts = []
+      for (let i = 0; i < meta.pieces; i++) parts.push(bytesOf((await request('file.piece', { id: meta.id, index: i })).data))
+      src = URL.createObjectURL(new Blob(parts, { type: f.mimetype || meta.type }))
+      audioSrc.set(f.download, src)
+      // At most a few clips stay in memory; the one playing is kept.
+      for (const [url, blob] of audioSrc)
+        if (audioSrc.size > 6 && url !== f.download && url !== audioUrl && blob.startsWith?.('blob:')) {
+          URL.revokeObjectURL(blob)
+          audioSrc.delete(url)
+        }
+    } catch (e) {
+      audioSrc.set(f.download, 'error')
+      S.error = `Cannot play ${f.name}: ${e?.message ?? e}`
+      render()
+      return
+    }
+  }
+  if (wantedAudio !== f.download) return render()
+  audioUrl = f.download
+  audioEl.src = src
+  audioEl.defaultPlaybackRate = S.speed
+  audioEl.playbackRate = S.speed
+  audioEl.play().catch(() => undefined)
+  render()
+}
+
+function setSpeed(v) {
+  S.speed = v
+  audioEl.defaultPlaybackRate = v
+  audioEl.playbackRate = v
+  try {
+    localStorage.setItem('slack.speed', String(v))
+  } catch {}
+  render()
+}
+
+function seekAudio(e, f) {
+  if (audioUrl !== f.download || !Number.isFinite(audioEl.duration)) return
+  const r = e.currentTarget.getBoundingClientRect()
+  audioEl.currentTime = Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)) * audioEl.duration
+}
+
+const mmss = (sec) => {
+  const s = Math.max(0, Math.floor(sec || 0))
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`
+}
+
+/** Moves the bars and times of the players on screen, without a redraw. */
+function paintAudio() {
+  for (const el of root.querySelectorAll('.audio')) {
+    const mine = el.dataset.src === audioUrl
+    const dur = mine && Number.isFinite(audioEl.duration) ? audioEl.duration : Number(el.dataset.duration || 0)
+    const cur = mine ? audioEl.currentTime : 0
+    const fill = el.querySelector('.audio-fill')
+    const time = el.querySelector('.audio-time')
+    if (fill) fill.style.width = dur ? `${Math.min(100, (cur / dur) * 100)}%` : '0%'
+    if (time) time.textContent = mine && cur ? `${mmss(cur)} / ${mmss(dur)}` : mmss(dur)
+  }
+}
+
+audioEl.addEventListener('timeupdate', paintAudio)
+audioEl.addEventListener('loadedmetadata', paintAudio)
+for (const ev of ['play', 'pause', 'ended']) audioEl.addEventListener(ev, () => render())
+
+async function loadTranscript(f) {
+  S.transcripts.set(f.vtt, 'loading')
+  render()
+  try {
+    const answer = await request('file.vtt', { teamId: S.nav.team, url: f.vtt })
+    S.transcripts.set(f.vtt, answer.text || f.transcript || '')
+  } catch {
+    S.transcripts.delete(f.vtt)
+    S.error = 'Cannot load the full transcript.'
+  }
+  render()
+}
+
+function audioPlayer(f) {
+  const state = audioSrc.get(f.download)
+  const playing = audioUrl === f.download && !audioEl.paused
+  const loading = state === 'loading'
+  const full = f.vtt ? S.transcripts.get(f.vtt) : null
+  const text = typeof full === 'string' && full && full !== 'loading' ? full : f.transcript
+  return h(
+    'div',
+    { class: 'audio-wrap' },
+    h(
+      'div',
+      { class: 'audio', 'data-src': f.download, 'data-duration': String((f.durationMs || 0) / 1000) },
+      h(
+        'button',
+        { class: 'audio-play', 'aria-label': `${playing ? 'Pause' : 'Play'} ${f.name}`, disabled: loading, onclick: () => playAudio(f) },
+        icon(loading ? 'refresh' : playing ? 'pause' : 'play', loading ? 'spin' : '')
+      ),
+      h('div', { class: 'audio-bar', role: 'presentation', onclick: (e) => seekAudio(e, f) }, h('div', { class: 'audio-fill' })),
+      h('span', { class: 'audio-time' }, mmss((f.durationMs || 0) / 1000)),
+      h(
+        'div',
+        { class: 'audio-speeds' },
+        SPEEDS.map((v) => h('button', { class: `audio-speed${S.speed === v ? ' on' : ''}`, 'aria-label': `Speed ${v}×`, onclick: () => setSpeed(v) }, `${v}×`))
+      )
+    ),
+    state === 'error' && f.url ? h('button', { class: 'more-dms', onclick: () => open(f.url) }, 'Cannot play here: open in Slack') : null,
+    text
+      ? h(
+          'div',
+          { class: 'transcript' },
+          h('i', {}, text),
+          f.transcriptMore && f.vtt && !(typeof full === 'string' && full && full !== 'loading')
+            ? h('button', { class: 'more-dms', disabled: full === 'loading', onclick: () => loadTranscript(f) }, full === 'loading' ? 'Loading…' : 'Show full transcript')
+            : null
+        )
+      : null
+  )
+}
+
+// ---------- link previews (YouTube, articles): cards; a video opens in the browser ----------
+
+function loadPreviewImg(url) {
+  if (S.previewImgs.has(url) || askedImgs.has(url)) return
+  askedImgs.add(url)
+  S.previewImgs.set(url, 'loading')
+  while (S.previewImgs.size > 60) S.previewImgs.delete(S.previewImgs.keys().next().value)
+  request('preview.image', { url })
+    .then((a) => S.previewImgs.set(url, a.dataUrl))
+    .catch(() => S.previewImgs.set(url, 'error'))
+    .finally(() => render())
+}
+
+function previewCard(p) {
+  const img = p.thumb ? S.previewImgs.get(p.thumb) : null
+  if (p.thumb && !img) loadPreviewImg(p.thumb)
+  const shown = img && img !== 'loading' && img !== 'error'
+  return h(
+    'button',
+    { class: `pcard${p.video ? ' video' : ''}`, title: p.url, 'aria-label': `${p.video ? 'Play' : 'Open'} ${p.title || p.url}`, onclick: () => open(p.url) },
+    shown ? h('span', { class: 'pcard-thumb' }, h('img', { src: img, alt: '' }), p.video ? h('span', { class: 'pcard-play' }, icon('play')) : null) : null,
+    h(
+      'span',
+      { class: 'pcard-text' },
+      p.service ? h('span', { class: 'pcard-service' }, p.service) : null,
+      p.title ? h('span', { class: 'pcard-title' }, p.title) : null,
+      p.text ? h('span', { class: 'pcard-desc' }, preview(p.text, ctx(), 200)) : null
+    )
+  )
+}
+
 function files(m) {
   if (!m.files.length) return null
   return h(
     'div',
     { class: 'files' },
     m.files.map((f, i) =>
-      f.thumb ? thumb(f, `thumb-${m.ts}-${i}`) : h('button', { class: 'file', disabled: !f.url, title: f.url ? 'Open in Slack' : '', onclick: () => open(f.url) }, icon('file'), h('span', {}, f.name))
+      f.audio ? audioPlayer(f) : f.thumb ? thumb(f, `thumb-${m.ts}-${i}`) : h('button', { class: 'file', disabled: !f.url, title: f.url ? 'Open in Slack' : '', onclick: () => open(f.url) }, icon('file'), h('span', {}, f.name))
     )
   )
 }
@@ -1594,6 +1844,7 @@ function message(m, prev, { inThread = false } = {}) {
             m.truncated ? h('span', { class: 'edited' }, ' (shortened here: open in Slack for all of it)') : null
           ),
       files(m),
+      m.previews?.length ? h('div', { class: 'previews' }, m.previews.map(previewCard)) : null,
       reactions(m),
       emojiPicker(m),
       !inThread && isParent && m.replyCount
@@ -2016,6 +2267,7 @@ function wsMenu() {
         w.teamId === S.nav.team ? icon('check') : null
       )
     ),
+    S.iconsLoaded && !Object.keys(S.teamIcons).length ? h('div', { class: 'menu-note' }, 'No logos: the workspaces have none, or the Slack app lacks the team:read permission.') : null,
     h('div', { class: 'sep' }),
     h('button', { class: 'item', onclick: () => go({ screen: 'add', team: S.nav.team }) }, icon('plus'), h('span', { class: 'grow' }, 'Add workspace')),
     ws() ? h('button', { class: 'item danger', onclick: () => disconnect(S.nav.team) }, icon('x'), h('span', { class: 'grow' }, `Disconnect ${ws().name}`)) : null
@@ -2024,17 +2276,27 @@ function wsMenu() {
 
 function convRow(c, title, unread) {
   const fav = favoritesOf(S.nav.team).includes(c.id)
-  // Two sibling buttons, the chat and the star: each one reachable and pressable on its own.
+  const channel = c.kind === 'channel' || c.kind === 'private'
+  const muted = channel && mutedOf(S.nav.team).has(c.id)
+  // Sibling buttons, the chat, the bell and the star: each one reachable and pressable on its own.
   return h(
     'div',
-    { class: `row-wrap${unread ? ' unread' : ''}` },
+    { class: `row-wrap${unread ? ' unread' : ''}${muted ? ' muted' : ''}${channel ? ' can-mute' : ''}` },
     h(
       'button',
       { class: `row${c.kind === 'dm' || c.kind === 'group' ? ' dm' : ''}${unread ? ' unread' : ''}`, key: `c-${c.id}`, onclick: () => openConv(c.id) },
       convIcon(c),
       h('span', { class: 'name' }, title),
+      muted ? h('span', { class: 'muted-mark', 'aria-label': 'Muted' }, icon('mute')) : null,
       unread ? badge(unread.count, unread.mention) : null
     ),
+    channel
+      ? h(
+          'button',
+          { class: 'mute-btn', key: `mute-${c.id}`, 'aria-label': `${muted ? 'Unmute' : 'Mute'} ${title}`, 'data-tip': muted ? 'Unmute' : 'Mute', onclick: (e) => toggleMute(e, c.id) },
+          icon(muted ? 'bell' : 'mute')
+        )
+      : null,
     h(
       'button',
       { class: `star${fav ? ' on' : ''}`, key: `star-${c.id}`, title: fav ? 'Remove from favourites' : 'Add to favourites', 'aria-label': `${fav ? 'Remove from favourites' : 'Add to favourites'} ${title}`, onclick: (e) => toggleFavorite(e, c.id) },
@@ -2069,7 +2331,7 @@ function activityRow(item) {
 }
 
 function sectionHead(key, label, iconName, count) {
-  const folded = Boolean(S.folded[key])
+  const folded = isFolded(key)
   return h(
     'button',
     { class: `section fold${folded ? ' folded' : ''}`, 'aria-expanded': String(!folded), onclick: () => fold(key) },
@@ -2130,7 +2392,8 @@ function homeScreen() {
   }
   const a = S.activity.get(S.nav.team)
   const readButton = (part) => h('button', { class: 'read-all', title: 'Mark all as read', onclick: () => readAll(part) }, icon('checks'), 'Mark as read')
-  if (a?.convs.length) body.push(h('div', { class: 'section hot with-action' }, h('span', { class: 'grow' }, 'New'), readButton('convs')), a.convs.map(activityRow))
+  const fresh = newConvs()
+  if (fresh.length) body.push(h('div', { class: 'section hot with-action' }, h('span', { class: 'grow' }, 'New'), readButton('convs')), fresh.map(activityRow))
   if (a?.threads.length) body.push(h('div', { class: 'section with-action' }, h('span', { class: 'grow' }, 'Thread'), readButton('threads')), a.threads.map(activityRow))
   // Favourites leave their own section and stay on top, as Slack's starred ones.
   const favs = new Set(favoritesOf(S.nav.team))
@@ -2139,8 +2402,10 @@ function homeScreen() {
     body.push(sectionHead('favs', 'Favourites', 'star', 0))
     if (!S.folded.favs) body.push(starred.map((x) => convRow(x.conv, x.title, unread.get(x.conv.id))))
   }
+  // Muted channels leave Channels for their own folded section at the bottom.
+  const muted = mutedOf(S.nav.team)
   body.push(sectionHead('channels', 'Channels', 'hash', 0))
-  if (!S.folded.channels) body.push(channels.filter((x) => !favs.has(x.conv.id)).map((x) => convRow(x.conv, x.title, unread.get(x.conv.id))))
+  if (!S.folded.channels) body.push(channels.filter((x) => !favs.has(x.conv.id) && !muted.has(x.conv.id)).map((x) => convRow(x.conv, x.title, unread.get(x.conv.id))))
   body.push(sectionHead('dms', 'Direct messages', 'reply', 0))
   if (!S.folded.dms) {
     // As Slack: the most recent DMs, the rest one click away.
@@ -2151,6 +2416,11 @@ function homeScreen() {
       body.push(
         h('button', { class: 'more-dms', onclick: () => ((S.allDms = !S.allDms), render()) }, S.allDms ? 'Show fewer' : `Show ${list.length - DMS_SHOWN} more`)
       )
+  }
+  const silenced = channels.filter((x) => !favs.has(x.conv.id) && muted.has(x.conv.id))
+  if (silenced.length) {
+    body.push(sectionHead('muted', 'Muted channels', 'mute', silenced.length))
+    if (!isFolded('muted')) body.push(silenced.map((x) => convRow(x.conv, x.title, unread.get(x.conv.id))))
   }
   return page(head, body, homeFoot())
 }
@@ -2357,6 +2627,7 @@ function render() {
     if (S.scroll === 'older' || (S.scroll === 'bottom' && (S.nav.screen === 'thread' ? S.thread?.loaded : S.conv?.loaded))) S.scroll = null
   }
   lastScreen = where
+  paintAudio()
   // Moving the kept box resets its caret even when it keeps the focus: put the range back.
   if (richRange && richRange.sc.isConnected && richRange.ec.isConnected) {
     const box = (richRange.sc.nodeType === 1 ? richRange.sc : richRange.sc.parentElement)?.closest('[contenteditable]')

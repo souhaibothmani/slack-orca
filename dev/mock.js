@@ -40,6 +40,12 @@ const history = {
     m(ts(80), 'U1', 'On it. I think it is the cert again.\n&gt; The certificate chain is incomplete', { edited: true }),
     m(ts(70), null, 'Build #412 passed', { botName: 'GitHub', subtype: 'bot_message' }),
     m(ts(40), 'U3', 'Can we move the review to 3pm? <!here>', { threadTs: ts(40), replyCount: 2, reactions: [{ name: '+1', count: 2, mine: true, users: ['U1', 'U2'] }, { name: 'eyes', count: 1, mine: false, users: ['U4'] }] }),
+    m(ts(27), 'U3', '', {
+      files: [{ name: 'Audio clip', url: 'https://acme.slack.com/files/a', thumb: null, full: null, width: 0, height: 0, audio: true, download: 'https://files.slack.com/files-pri/T1-F9/download/audio.wav', mimetype: 'audio/wav', durationMs: 500, transcript: 'Quick update on the cert, I will call the vendor', transcriptMore: true, vtt: 'https://files.slack.com/files-pri/T1-F9/file.vtt' }]
+    }),
+    m(ts(26), 'U2', '<https://www.youtube.com/watch?v=abc|https://www.youtube.com/watch?v=abc>', {
+      previews: [{ url: 'https://www.youtube.com/watch?v=abc', title: 'How the cert chain works', text: 'A short talk', service: 'YouTube', thumb: 'https://i.ytimg.com/vi/abc/hqdefault.jpg', video: true }]
+    }),
     m(ts(20), 'U1', 'Here is the plan:\n```\n1. fix cert\n2. redeploy\n```', {
       files: [
         { name: 'plan.pdf', url: 'https://acme.slack.com/files/x', thumb: null, width: 0, height: 0 },
@@ -57,7 +63,8 @@ const activity = {
     convs: [item('C2', 2, true, 19, 'U4', 'Thanks! :tada:'), item('D2', 1, true, 25, 'U3', 'Can you look at the <https://x.io|budget>?'), item('C1', 4, false, 50, 'U2', 'Lunch at 1?')],
     threads: [item('C2', 1, false, 30, 'U2', 'Fine for me', ts(40))],
     // Newest first in the sidebar: web-dev, then general; Sofia, then Pat, then the rest by name.
-    recent: { C2: ts(19), C1: ts(50), D2: ts(25) }
+    recent: { C2: ts(19), C1: ts(50), D2: ts(25) },
+    muted: []
   }
 }
 const totals = { T1: { unread: 4, mentions: 2 }, T2: { unread: 1, mentions: 0 } }
@@ -77,7 +84,7 @@ const answers = {
     if (cached) return (window.__seenCache ||= new Set()).has(channel) ? { messages: (history[channel] ?? []).slice(), hasMore: false, users: [] } : null
     if (!before) window.__seenCache = (window.__seenCache || new Set()).add(channel)
     // web-dev was read up to Sofia's question: the plan is yours, so the line goes before Pat's thanks.
-    const lastRead = readMark ? (channel === 'C2' ? history.C2[5]?.ts ?? null : null) : undefined
+    const lastRead = readMark ? (channel === 'C2' ? ts(26) : null) : undefined
     return { messages: before ? [] : (history[channel] ?? []).slice(), hasMore: channel === 'C2' && !before, users: [], ...(lastRead !== undefined ? { lastRead } : {}) }
   },
   'conv.members': () => ({ ids: ['U1', 'U2', 'U3', 'U4'], more: false, users: [] }),
@@ -114,6 +121,13 @@ const answers = {
   },
   'thread.read': () => ({ ok: true }),
   'activity.readAll': ({ part }) => ((activity.T1[part] = []), (window.__readAll = (window.__readAll || []).concat([part])), { ok: true }),
+  // As the worker: a muted channel leaves New unless it mentions you.
+  'conv.mute': (p) => {
+    const a = activity[p.teamId]
+    a.muted = p.muted ? [...a.muted.filter((x) => x !== p.channel), p.channel] : a.muted.filter((x) => x !== p.channel)
+    if (p.muted) a.convs = a.convs.filter((x) => x.channel !== p.channel || x.mention)
+    return { muted: a.muted }
+  },
   'conv.focus': (p) => ((window.__focus = (window.__focus || []).concat([p.channel])), { ok: true }),
   'conv.open': ({ userId }) => {
     const conv = { id: 'D9', kind: 'dm', name: '', userId }
@@ -123,6 +137,10 @@ const answers = {
   },
   'message.forward': (p) => ((window.__forwards = (window.__forwards || []).concat([p])), { channel: p.to ?? 'D9', ts: `${now}.777777` }),
   'reaction.set': (p) => ((window.__reactions = (window.__reactions || []).concat([p])), { ok: true }),
+  'file.fetch': (p) => ((window.__fetched = (window.__fetched || []).concat([p.url])), { id: 'd1', size: 4044, type: 'audio/wav', pieces: 1 }),
+  'file.piece': () => ({ data: 'UklGRsQPAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YaAPAACAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICA' }),
+  'file.vtt': () => ({ text: 'Quick update on the cert, I will call the vendor today and tell you after lunch.' }),
+  'preview.image': () => ({ dataUrl: 'data:image/svg+xml;base64,' + svg }),
   'file.thumb': () => ({ dataUrl: 'data:image/svg+xml;base64,' + svg }),
   'upload.chunk': (p) => ((window.__chunks = (window.__chunks || []).concat([p.uploadId])), { ok: true }),
   'upload.send': (p) => {

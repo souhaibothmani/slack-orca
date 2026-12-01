@@ -1,7 +1,7 @@
 // The plugin's own worker: the only part that talks to Slack (panel frames have no network).
 // Orca starts it on the panel's first plugin.request and transpiles this file when it loads.
 import type { OrcaWorkerApi } from 'orca/worker'
-import type { Activity, ActivityItem, Conv, HistoryPage, SlackMessage, SlackUser, TeamData, Totals, Workspace } from './protocol'
+import type { Activity, ActivityItem, Conv, HistoryPage, SlackFile, SlackMessage, SlackPreview, SlackUser, TeamData, Totals, Workspace } from './protocol'
 
 const API = 'https://slack.com/api/'
 const LIST_KEY = 'workspaces'
@@ -157,9 +157,29 @@ export function toConv(raw: Raw): Conv {
   return { id: String(raw.id), kind, name: kind === 'dm' ? '' : String(raw.name ?? ''), userId: kind === 'dm' ? String(raw.user ?? '') : null, updated }
 }
 
+/** A link preview Slack made (an "unfurl": YouTube, an article): shown as a card, not as text. */
+function toPreview(a: Raw): SlackPreview | null {
+  const url = String(a.original_url || a.from_url || a.title_link || '')
+  if (!/^https?:\/\//i.test(url)) return null
+  const thumb = String(a.thumb_url || a.image_url || '')
+  return {
+    url,
+    title: String(a.title ?? '').slice(0, 300),
+    text: String(a.text ?? '').slice(0, 400),
+    service: String(a.service_name ?? '').slice(0, 80),
+    thumb: /^https:\/\//i.test(thumb) ? thumb : null,
+    video: Boolean(a.video_html || a.video_url) || /youtube\.com|youtu\.be|vimeo\.com|loom\.com/i.test(url)
+  }
+}
+
 export function toMessage(raw: Raw, selfId: string): SlackMessage {
+  const attachments = (raw.attachments as Raw[]) ?? []
+  // A link's card; a shared or forwarded Slack message stays text, whole, as before.
+  const isCard = (a: Raw) => Boolean(a.from_url || a.original_url) && !a.is_msg_unfurl && !a.is_share
+  const previews = attachments.map((a) => (isCard(a) ? toPreview(a) : null)).filter((p): p is SlackPreview => p !== null)
   // Bots and integrations often put their content in attachments; show it after the text.
-  const extra = ((raw.attachments as Raw[]) ?? [])
+  const extra = attachments
+    .filter((a) => !isCard(a))
     .map((a) => [a.pretext, a.title, a.text || a.fallback].filter(Boolean).join('\n'))
     .filter((t) => t && t !== raw.text)
   const text = [raw.text ?? '', ...extra].filter(Boolean).join('\n')
@@ -183,9 +203,11 @@ export function toMessage(raw: Raw, selfId: string): SlackMessage {
         thumb: image ? String(thumb) : null,
         full: image && big ? String(big) : null,
         width: Number(f.thumb_360_w ?? f.thumb_480_w ?? 0),
-        height: Number(f.thumb_360_h ?? f.thumb_480_h ?? 0)
+        height: Number(f.thumb_360_h ?? f.thumb_480_h ?? 0),
+        ...audioOf(f)
       }
     }),
+    previews: previews.slice(0, 4),
     reactions: ((raw.reactions as Raw[]) ?? []).map((r) => ({
       name: String(r.name),
       count: Number(r.count ?? 0),
@@ -261,6 +283,8 @@ export const emptyState = (): ActivityState => ({ seen: {}, threadSeen: {}, noti
 
 const isReply = (h: Hit) => h.threadTs !== null && h.threadTs !== h.ts
 
+const namesYou = (h: Hit, selfId: string) => h.text.includes(`<@${selfId}>`) || h.text.includes(`<@${selfId}|`)
+
 function mentions(h: Hit, selfId: string, kind: string | undefined): boolean {
   if (kind === 'dm' || kind === 'group') return true
   return h.text.includes(`<@${selfId}>`) || h.text.includes(`<@${selfId}|`) || /<!(here|channel|everyone)[|>]/.test(h.text)
@@ -301,7 +325,8 @@ export function compute(
   state: ActivityState,
   selfId: string,
   kinds: Map<string, string>,
-  slackRead: Record<string, string>
+  slackRead: Record<string, string>,
+  muted: Set<string> = new Set()
 ): { convs: ActivityItem[]; threads: ActivityItem[]; alerts: Hit[] } {
   const participated = new Set<string>()
   /** Your own latest message is a read mark too, as in Slack: you saw what came before it. */
@@ -329,6 +354,9 @@ export function compute(
       into = threads
     } else {
       key = h.channel
+      // A muted channel shows only what names you (@here and @channel do not count, as Slack's
+      // muted channels); its threads you are in still count.
+      if (muted.has(h.channel) && !namesYou(h, selfId)) continue
       const read = maxTs(maxTs(state.seen[h.channel], slackRead[h.channel] || '0'), mine.get(h.channel) ?? '0')
       if (cmpTs(h.ts, read) <= 0) continue
       into = convs
@@ -409,6 +437,60 @@ export function fitPage(messages: SlackMessage[], keepFirst = false): SlackMessa
     size -= utf8.encode(JSON.stringify(gone)).length + 1
   }
   return out
+}
+
+/**
+ * Audio files and voice clips: where to download them, and Slack's transcription when it has one
+ * (`transcription.preview`, the full text in the `vtt` subtitles file).
+ */
+function audioOf(f: Raw): Pick<SlackFile, 'audio' | 'download' | 'mimetype' | 'durationMs' | 'transcript' | 'transcriptMore' | 'vtt'> {
+  const mimetype = String(f.mimetype ?? '')
+  const isAudio = mimetype.startsWith('audio/') || f.media_display_type === 'audio' || f.subtype === 'slack_audio'
+  const download = [f.url_private_download, f.url_private, f.aac, f.mp4].find((u) => typeof u === 'string' && FILE_HOST.test(u))
+  const t = f.transcription
+  const done = t && (t.status === 'complete' || t.status === 'completed') && t.preview
+  return {
+    audio: Boolean(isAudio && download && !f.is_external && f.mode !== 'tombstone'),
+    download: isAudio && download ? String(download) : null,
+    mimetype: mimetype || (isAudio ? 'audio/mp4' : ''),
+    durationMs: Number(f.duration_ms ?? 0),
+    transcript: done ? String(t.preview.content ?? '').slice(0, 2000) || null : null,
+    transcriptMore: Boolean(done && t.preview.has_more),
+    vtt: typeof f.vtt === 'string' && FILE_HOST.test(f.vtt) ? f.vtt : null
+  }
+}
+
+/** An https address on a public host name: no IP literal, no localhost, no .local / .internal. */
+export function publicHttps(url: string): boolean {
+  let u: URL
+  try {
+    u = new URL(url)
+  } catch {
+    return false
+  }
+  const host = u.hostname.toLowerCase().replace(/\.$/, '')
+  if (u.protocol !== 'https:' || u.username || u.password || !host.includes('.')) return false
+  if (/^[\d.]+$/.test(host) || host.startsWith('[') || host.includes(':')) return false
+  return !/(^|\.)(localhost|local|internal|lan|home|corp|intranet)$/.test(host)
+}
+
+/** The text of a WebVTT subtitles file: cues only, joined, no timings or numbers. */
+export function vttText(vtt: string): string {
+  return vtt
+    .replace(/\r/g, '')
+    .split(/\n\n+/)
+    .map((block) =>
+      block
+        .split('\n')
+        // A cue number is the line just before a timing line; a cue whose text is a number stays.
+        .filter((l, i, all) => l && !/^WEBVTT/.test(l) && !/-->/.test(l) && !(/^\d+$/.test(l.trim()) && /-->/.test(all[i + 1] ?? '')) && !/^(NOTE|STYLE|REGION)\b/.test(l))
+        .join(' ')
+    )
+    .filter(Boolean)
+    .join(' ')
+    .replace(/<[^>]+>/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
 }
 
 /** Slack accepts up to 40,000 characters; longer text is cut, so refuse it instead. */
@@ -714,8 +796,9 @@ export default function activate(orca: OrcaWorkerApi): void {
   async function teamIcon(ws: Workspace): Promise<string | null> {
     const key = `teamicon.${ws.teamId}`
     let entry = teamIcons.get(ws.teamId) ?? ((await orca.storage.get(key).catch(() => null)) as unknown as { data: string | null; at: number } | null)
-    // Asked again once a day: a new logo, or a token that got team:read since.
-    if (!entry || Date.now() - entry.at > 24 * 60 * 60_000) {
+    // A logo is asked again once a day; no logo (no team:read yet) every hour, so a token that got
+    // the permission since shows it soon.
+    if (!entry || Date.now() - entry.at > (entry.data ? 24 : 1) * 60 * 60_000) {
       let data: string | null = null
       try {
         const info = await slack(await token(ws.teamId), 'team.info')
@@ -723,7 +806,7 @@ export default function activate(orca: OrcaWorkerApi): void {
         const url = icon && !icon.image_default ? icon.image_88 || icon.image_68 || icon.image_44 : null
         if (typeof url === 'string' && AVATAR_HOST.test(url)) data = await fetchAvatar(url)
       } catch (error) {
-        // Without team:read (missing_scope) the letters stay for a day. Any other error (network,
+        // Without team:read (missing_scope) the letters stay for an hour. Any other error (network,
         // rate limit) is not an answer: keep what was there and ask again next time.
         if ((error as Fail).slack !== 'missing_scope') {
           orca.log(`team.info ${ws.teamId}: ${(error as Error).message}`)
@@ -885,6 +968,85 @@ export default function activate(orca: OrcaWorkerApi): void {
     return { channel: target, ts: String(raw.ts ?? '') }
   })
 
+  // ---------- audio and link previews ----------
+
+  /** Downloaded files waiting to be read in pieces by the panel (an answer is capped at 1 MiB). */
+  const downloads = new Map<string, { bytes: Uint8Array; type: string; at: number }>()
+  const PIECE = 600 * 1024
+  const FILE_MAX = 30 * 1024 * 1024
+
+  orca.panels.handle('file.fetch', async ({ teamId, url }) => {
+    if (typeof url !== 'string' || !FILE_HOST.test(url)) throw fail('invalid_params', 'Not a Slack file.')
+    const key = await token(teamId)
+    // Checked before downloading. At most 4 kept: old ones go first; one read in the last minute
+    // stays (a play reads it now).
+    for (const [id, d] of downloads) if (Date.now() - d.at > 10 * 60_000) downloads.delete(id)
+    for (const [id, d] of downloads) if (downloads.size >= 4 && Date.now() - d.at > 60_000) downloads.delete(id)
+    if (downloads.size >= 4) throw fail('rate_limited', 'Too many files are loading; try again in a minute.')
+    let response: Response
+    let bytes: Uint8Array
+    try {
+      response = await fetch(url, { headers: { Authorization: `Bearer ${key}` }, redirect: 'error', signal: AbortSignal.timeout(60_000) })
+      if (!response.ok) throw fail('action_failed', `Slack answered ${response.status} for the file.`)
+      if (Number(response.headers.get('content-length') ?? 0) > FILE_MAX) throw fail('too_large', 'The file is too big to play here.')
+      bytes = new Uint8Array(await response.arrayBuffer())
+    } catch (error) {
+      if (typeof (error as Fail).code === 'string') throw error
+      throw fail('unavailable', `Cannot reach Slack: ${(error as Error).message}`)
+    }
+    if (bytes.length > FILE_MAX) throw fail('too_large', 'The file is too big to play here.')
+    const id = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
+    const type = (response.headers.get('content-type') ?? '').split(';')[0] || 'application/octet-stream'
+    downloads.set(id, { bytes, type, at: Date.now() })
+    return { id, size: bytes.length, type, pieces: Math.ceil(bytes.length / PIECE) }
+  })
+
+  orca.panels.handle('file.piece', async ({ id, index }) => {
+    const d = downloads.get(String(id))
+    if (!d || !Number.isInteger(index) || index < 0 || index * PIECE >= d.bytes.length) throw fail('conflict', 'The file is gone; play it again.')
+    const data = toBase64(d.bytes.subarray(index * PIECE, (index + 1) * PIECE))
+    if ((index + 1) * PIECE >= d.bytes.length) downloads.delete(String(id))
+    return { data }
+  })
+
+  orca.panels.handle('file.vtt', async ({ teamId, url }) => {
+    if (typeof url !== 'string' || !FILE_HOST.test(url)) throw fail('invalid_params', 'Not a Slack file.')
+    const key = await token(teamId)
+    let text: string
+    try {
+      const response = await fetch(url, { headers: { Authorization: `Bearer ${key}` }, redirect: 'error', signal: AbortSignal.timeout(20_000) })
+      if (!response.ok) throw fail('action_failed', `Slack answered ${response.status} for the transcript.`)
+      text = await response.text()
+    } catch (error) {
+      if (typeof (error as Fail).code === 'string') throw error
+      throw fail('unavailable', `Cannot reach Slack: ${(error as Error).message}`)
+    }
+    return { text: vttText(text.slice(0, 2_000_000)).slice(0, 200_000) }
+  })
+
+  /** A link preview's image: public, fetched without the token, images only, at most 700 KiB. */
+  orca.panels.handle('preview.image', async ({ url }) => {
+    if (typeof url !== 'string' || !publicHttps(url)) throw fail('invalid_params', 'Not an image address.')
+    let response: Response
+    try {
+      // No redirects: a public address must not lead the request into the local network.
+      response = await fetch(url, { redirect: 'error', signal: AbortSignal.timeout(15_000) })
+    } catch (error) {
+      throw fail('unavailable', `Cannot load the image: ${(error as Error).message}`)
+    }
+    const type = response.headers.get('content-type') ?? ''
+    if (!response.ok || !type.startsWith('image/') || type.includes('svg')) throw fail('action_failed', 'Not an image.')
+    if (Number(response.headers.get('content-length') ?? 0) > THUMB_MAX) throw fail('too_large', 'The image is too big.')
+    let bytes: Uint8Array
+    try {
+      bytes = new Uint8Array(await response.arrayBuffer())
+    } catch (error) {
+      throw fail('unavailable', `Cannot load the image: ${(error as Error).message}`)
+    }
+    if (bytes.length > THUMB_MAX) throw fail('too_large', 'The image is too big.')
+    return { dataUrl: `data:${type.split(';')[0]};base64,${toBase64(bytes)}` }
+  })
+
   orca.panels.handle('message.delete', async ({ teamId, channel, ts }) => {
     if (!isId(channel) || !isTs(ts)) throw fail('invalid_params', 'Unknown message.')
     await slack(await token(teamId), 'chat.delete', { channel, ts })
@@ -943,6 +1105,22 @@ export default function activate(orca: OrcaWorkerApi): void {
     if (changed && (await list()).some((w) => w.teamId === teamId))
       await orca.storage.set(`recent.${teamId}`, recent as unknown as never).catch((e) => orca.log(`recent not saved: ${(e as Error).message}`))
   }
+  /** Muted channels per workspace, kept in storage (also across a disconnect, like favourites). */
+  const muteds = new Map<string, Promise<string[]>>()
+  function mutedOf(teamId: string): Promise<string[]> {
+    let muted = muteds.get(teamId)
+    if (!muted) {
+      muted = orca.storage
+        .get(`muted.${teamId}`)
+        .then((raw) => (Array.isArray(raw) ? (raw as unknown[]).filter((x): x is string => typeof x === 'string' && isId(x)).slice(0, 2000) : []))
+        .catch(() => [])
+      muteds.set(teamId, muted)
+    }
+    return muted
+  }
+  /** Mute changes go one after the other, so two quick clicks never write over each other. */
+  let muteWrites: Promise<unknown> = Promise.resolve()
+
   /** A disconnected workspace leaves no badge or mark behind. */
   function forget(teamId: string): void {
     states.delete(teamId)
@@ -1018,12 +1196,15 @@ export default function activate(orca: OrcaWorkerApi): void {
     const team = teams.get(teamId)
     const kinds = new Map((team?.convs ?? []).map((c) => [c.id, c.kind as string]))
     const selfId = selfOf(teamId, await list())
-    const { convs, threads, alerts } = compute(lastHits.get(teamId) ?? [], state, selfId, kinds, readMarks(teamId))
+    const muted = await mutedOf(teamId)
+    const { convs, threads, alerts } = compute(lastHits.get(teamId) ?? [], state, selfId, kinds, readMarks(teamId), new Set(muted))
     const before = activities.get(teamId)
-    const activity: Activity = { teamId, checkedAt: Date.now(), error, convs, threads, scanned: (lastHits.get(teamId) ?? []).length, recent: { ...(await recentOf(teamId)) } }
+    const activity: Activity = { teamId, checkedAt: Date.now(), error, convs, threads, scanned: (lastHits.get(teamId) ?? []).length, recent: { ...(await recentOf(teamId)) }, muted: [...muted] }
     activities.set(teamId, activity)
     const changed =
-      !before || before.error !== error || JSON.stringify([before.convs, before.threads, before.recent]) !== JSON.stringify([convs, threads, activity.recent])
+      !before ||
+      before.error !== error ||
+      JSON.stringify([before.convs, before.threads, before.recent, before.muted]) !== JSON.stringify([convs, threads, activity.recent, activity.muted])
     if (changed) orca.panels.post('activity.changed', { activity, totals: totals() })
     return alerts
   }
@@ -1233,6 +1414,22 @@ export default function activate(orca: OrcaWorkerApi): void {
     await saveState(teamId)
     await publish(teamId, activities.get(teamId)?.error ?? null)
     return { ok: true as const }
+  })
+
+  orca.panels.handle('conv.mute', async ({ teamId, channel, muted }) => {
+    if (!isId(teamId) || !isId(channel) || typeof muted !== 'boolean') throw fail('invalid_params', 'Unknown channel.')
+    if (!(await list()).some((w) => w.teamId === teamId)) throw fail('invalid_params', 'Unknown workspace.')
+    const write = muteWrites.then(async () => {
+      const before = await mutedOf(teamId)
+      const next = muted ? [...before.filter((id) => id !== channel), channel].slice(-2000) : before.filter((id) => id !== channel)
+      await orca.storage.set(`muted.${teamId}`, next as unknown as never)
+      muteds.set(teamId, Promise.resolve(next))
+      return next
+    })
+    muteWrites = write.catch(() => undefined)
+    const next = await write
+    await publish(teamId, activities.get(teamId)?.error ?? null)
+    return { muted: next }
   })
 
   /** "Mark as read" on New or Thread: every item shown becomes read (conversations in Slack too). */

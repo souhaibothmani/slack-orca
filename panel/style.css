@@ -2000,3 +2000,215 @@ img.ws-logo {
 .modal-error {
   margin: 0 0 8px;
 }
+
+/* ---------- audio player and transcript ---------- */
+
+.audio-wrap {
+  flex-basis: 100%;
+  max-width: 420px;
+}
+
+.audio {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--soft);
+}
+
+.audio-play {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  background: var(--fg);
+  color: var(--bg);
+}
+
+.audio-play svg {
+  width: 13px;
+  height: 13px;
+  fill: currentColor;
+}
+
+.audio-bar {
+  position: relative;
+  flex: 1;
+  min-width: 40px;
+  height: 6px;
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--muted) 35%, transparent);
+  cursor: pointer;
+}
+
+.audio-fill {
+  height: 100%;
+  width: 0;
+  border-radius: 3px;
+  background: var(--mention-fg);
+}
+
+.audio-time {
+  flex: none;
+  min-width: 34px;
+  color: var(--muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.audio-speeds {
+  display: inline-flex;
+  flex: none;
+  gap: 2px;
+}
+
+.audio-speed {
+  padding: 1px 5px;
+  border-radius: 5px;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.audio-speed:hover {
+  color: var(--fg);
+}
+
+.audio-speed.on {
+  background: var(--mention);
+  color: var(--mention-fg);
+}
+
+.transcript {
+  margin: 4px 4px 0;
+  color: color-mix(in srgb, var(--fg) 80%, transparent);
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+/* ---------- link preview cards ---------- */
+
+.previews {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.pcard {
+  display: flex;
+  flex-direction: column;
+  max-width: 360px;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-left: 3px solid color-mix(in srgb, var(--muted) 60%, transparent);
+  border-radius: 6px;
+  text-align: left;
+}
+
+.pcard:hover {
+  background: var(--hover);
+}
+
+.pcard-thumb {
+  position: relative;
+  display: block;
+}
+
+.pcard-thumb img {
+  display: block;
+  width: 100%;
+  max-height: 200px;
+  object-fit: cover;
+}
+
+.pcard-play {
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 46px;
+  height: 46px;
+  border-radius: 50%;
+  background: rgb(0 0 0 / 0.65);
+  color: #fff;
+}
+
+.pcard-play svg {
+  width: 20px;
+  height: 20px;
+  fill: currentColor;
+}
+
+.pcard-text {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 6px 10px 8px;
+}
+
+.pcard-service {
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.pcard-title {
+  color: var(--mention-fg);
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.pcard-desc {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.menu-note {
+  margin: 4px 8px 2px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+/* ---------- mute ---------- */
+
+.row-wrap.can-mute .row {
+  padding-right: 50px;
+}
+
+.mute-btn {
+  position: absolute;
+  right: 28px;
+  display: inline-flex;
+  padding: 2px;
+  color: var(--muted);
+  opacity: 0;
+}
+
+.row-wrap:hover .mute-btn,
+.mute-btn:focus-visible {
+  opacity: 1;
+}
+
+.mute-btn svg,
+.muted-mark svg {
+  width: 14px;
+  height: 14px;
+}
+
+.row-wrap.muted .row {
+  color: var(--muted);
+}
+
+.muted-mark {
+  display: inline-flex;
+  color: var(--muted);
+  opacity: 0.8;
+}

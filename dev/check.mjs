@@ -148,6 +148,22 @@ await page.keyboard.press('Escape')
 if (await page.isVisible('.lightbox')) fail('Esc did not close the image')
 if (!(await page.evaluate(() => document.activeElement?.classList.contains('thumb')))) fail('focus did not go back to the picture')
 
+// Audio: plays from a blob, speed buttons, the transcript in italic and the full one on demand.
+const audio = page.locator('.audio-wrap')
+if ((await audio.locator('.transcript i').textContent()) !== 'Quick update on the cert, I will call the vendor') fail('transcript not shown in italic')
+await audio.locator('.audio-play').click()
+await page.waitForFunction(() => document.querySelector('body > audio')?.src.startsWith('blob:'))
+await page.click('.audio-speed >> text=1.5×')
+if ((await page.evaluate(() => document.querySelector('body > audio').playbackRate)) !== 1.5) fail('speed not set')
+if ((await page.evaluate(() => localStorage.getItem('slack.speed'))) !== '1.5') fail('speed not kept')
+await audio.locator('text=Show full transcript').click()
+await page.waitForSelector('.transcript i >> text=after lunch')
+await snap('4c-audio')
+// A video link is a card with its picture and a play mark; a click opens it in the browser.
+await page.waitForSelector('.pcard.video .pcard-thumb img')
+await page.click('.pcard.video')
+if (!(await get('__opened')).includes('https://www.youtube.com/watch?v=abc')) fail('video card did not open the browser')
+
 // Members: the button in the header lists them, the search filters, a click opens the DM.
 await page.click('[aria-label="Members"]')
 await page.waitForSelector('.member >> text=Robin Vale')
@@ -166,6 +182,9 @@ if (gap > 5) fail('conversation did not open at the bottom: ' + gap)
 if (!(await get('__read')).includes('C2')) fail('conversation not marked read')
 
 // Who reacted shows on hover; every standard emoji in the text is drawn.
+// Scrolled into view first: a scroll hides the tooltip, as it should.
+await page.locator('.reaction.mine').scrollIntoViewIfNeeded()
+await page.waitForTimeout(200)
 await page.hover('.reaction.mine')
 const tip = await page.locator('.tooltip .tip-text').textContent()
 if (!(await page.isVisible('.tooltip'))) fail('who-reacted tooltip not shown on hover')
@@ -462,6 +481,20 @@ await page.waitForSelector('text=Thanks!')
 // Back home: what was read is no longer new.
 await back()
 await page.waitForSelector('text=Channels')
+
+// Mute: the channel leaves Channels and New for a folded "Muted channels" section at the bottom.
+const general = page.locator('.row-wrap', { has: page.locator('.name', { hasText: /^general$/ }) }).first()
+await general.hover()
+await general.locator('.mute-btn').click()
+await page.waitForSelector('.section >> text=Muted channels')
+if ((await page.locator('.activity .activity-title').allTextContents()).some((t) => t.startsWith('#general'))) fail('muted channel still under New')
+if (await page.isVisible('.row-wrap.muted')) fail('the Muted section is not folded at first')
+await page.click('.section >> text=Muted channels')
+await page.waitForSelector('.row-wrap.muted >> text=general')
+await snap('10a-muted')
+await page.locator('.row-wrap.muted').hover()
+await page.click('[aria-label="Unmute general"]')
+if (await page.isVisible('text=Muted channels')) fail('unmuted channel still in the Muted section')
 
 const left = await page.locator('.activity .activity-title').allTextContents()
 if (left.some((t) => t.startsWith('#web-dev'))) fail('read conversation still under New: ' + JSON.stringify(left))

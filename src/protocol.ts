@@ -30,6 +30,14 @@ declare module 'orca' {
     }
     'message.edit': { input: { teamId: string; channel: string; ts: string; text: string }; output: { message: SlackMessage } }
     'message.delete': { input: { teamId: string; channel: string; ts: string }; output: { ok: true } }
+    /** Downloads a Slack file (audio) into the worker; read it with file.piece. */
+    'file.fetch': { input: { teamId: string; url: string }; output: { id: string; size: number; type: string; pieces: number } }
+    /** One base64 piece (600 KiB of file) of a downloaded file. */
+    'file.piece': { input: { id: string; index: number }; output: { data: string } }
+    /** A Slack subtitles (vtt) file as plain text: the full transcript of a clip. */
+    'file.vtt': { input: { teamId: string; url: string }; output: { text: string } }
+    /** A link preview's public image as a data: URL. */
+    'preview.image': { input: { url: string }; output: { dataUrl: string } }
     /** Posts the message's permalink in `to` (or a DM with `toUser`), with `comment` (Slack text) above. */
     'message.forward': {
       input: { teamId: string; channel: string; ts: string; to?: string; toUser?: string; comment?: string }
@@ -41,6 +49,8 @@ declare module 'orca' {
     'conv.read': { input: { teamId: string; channel: string; ts: string }; output: { ok: true } }
     /** The chat open in a visible panel (null: none): no desktop notification for it. */
     'conv.focus': { input: { teamId: string; channel: string | null }; output: { ok: true } }
+    /** Mutes or unmutes a channel in the plugin (Slack's own mute is not in its public API). */
+    'conv.mute': { input: { teamId: string; channel: string; muted: boolean }; output: { muted: string[] } }
     /** Every item under New ('convs') or Thread ('threads') becomes read. */
     'activity.readAll': { input: { teamId: string; part: 'convs' | 'threads' }; output: { ok: true } }
     'thread.read': { input: { teamId: string; channel: string; threadTs: string; ts: string }; output: { ok: true } }
@@ -125,6 +135,29 @@ export type SlackFile = {
   full: string | null
   width: number
   height: number
+  /** Audio files and voice clips get a player. */
+  audio?: boolean
+  /** A files.slack.com address the worker downloads (with the token) for the player. */
+  download?: string | null
+  mimetype?: string
+  durationMs?: number
+  /** Slack's transcription preview, when it made one. */
+  transcript?: string | null
+  /** The preview is cut: the full text is in `vtt` (a subtitles file). */
+  transcriptMore?: boolean
+  vtt?: string | null
+}
+
+/** A link preview Slack made (an "unfurl"), shown as a card. */
+export type SlackPreview = {
+  url: string
+  title: string
+  text: string
+  service: string
+  /** A public https image; the worker fetches it without the token. */
+  thumb: string | null
+  /** YouTube, Vimeo, Loom…: the card shows a play sign and opens the video. */
+  video: boolean
 }
 
 /** Unread messages of one conversation, or (threadTs set) of one thread. */
@@ -150,6 +183,8 @@ export type Activity = {
   scanned: number
   /** The newest message seen per conversation, kept across starts: the sidebar's order. */
   recent: Record<string, string>
+  /** Muted channels: no badge and not under New, except a mention of you. */
+  muted: string[]
 }
 
 export type Totals = { unread: number; mentions: number }
@@ -180,6 +215,8 @@ export type SlackMessage = {
   truncated?: boolean
   files: SlackFile[]
   reactions: SlackReaction[]
+  /** Link previews (YouTube, articles), at most 4. */
+  previews?: SlackPreview[]
 }
 
 export type HistoryPage = {

@@ -2,7 +2,7 @@
 // node --experimental-strip-types --test test/
 import assert from 'node:assert/strict'
 import { beforeEach, test } from 'node:test'
-import activate, { OPTIONAL_SCOPES, SCOPES, STATE_VERSION, baseline, compute, deactivate, emptyState, fitPage, plainLine, sinceDay, toHit } from '../src/worker.ts'
+import activate, { publicHttps, OPTIONAL_SCOPES, SCOPES, STATE_VERSION, baseline, compute, deactivate, emptyState, fitPage, plainLine, sinceDay, toHit } from '../src/worker.ts'
 
 const ALL_SCOPES = SCOPES.join(',')
 let calls
@@ -218,7 +218,7 @@ test('history.load: oldest first, bots, files, reactions, unknown people resolve
   assert.deepEqual(page.messages.map((m) => m.ts), ['1.000001', '2.000002', '3.000003'])
   assert.equal(page.hasMore, true)
   const [parent, bot, last] = page.messages
-  assert.deepEqual(parent.files, [
+  assert.deepEqual(parent.files.map(({ name, url, thumb, full, width, height }) => ({ name, url, thumb, full, width, height })), [
     { name: 'a.pdf', url: 'https://x/f', thumb: null, full: null, width: 0, height: 0 },
     { name: 'Deleted file', url: null, thumb: null, full: null, width: 0, height: 0 },
     { name: 'shot.png', url: null, thumb: 'https://files.slack.com/t/shot_360.png', full: 'https://files.slack.com/t/shot_360.png', width: 360, height: 200 },
@@ -338,6 +338,15 @@ test('compute: unread after both marks, threads only when you are in them, menti
   assert.deepEqual(compute(hits, state, 'U1', kinds, { D1: '11.000001', C1: '13.000001' }).convs.map((x) => x.channel), [])
   // Shown once: notified marks keep them from alerting again.
   assert.deepEqual(compute(hits, { ...state, notified: ['C1:12.000001', 'D1:11.000001'] }, 'U1', kinds, {}).alerts, [])
+  // A muted channel: only a mention counts, and the threads you are in still do.
+  const quiet = compute(hits.filter((h) => h.ts !== '12.000001'), state, 'U1', kinds, { D1: '10.000001' }, new Set(['C1', 'C2']))
+  assert.deepEqual(quiet.convs.map((x) => x.channel), ['D1'])
+  assert.equal(quiet.threads.length, 1)
+  assert.deepEqual(compute(hits, state, 'U1', kinds, { D1: '10.000001' }, new Set(['C1'])).convs.map((x) => [x.channel, x.count]), [['C1', 1], ['D1', 1]])
+  // @here in a muted channel does not count; only your name does.
+  const here = [hit('C1', '14.000001', 'U2', '<!here> standup')]
+  assert.deepEqual(compute(here, state, 'U1', kinds, {}, new Set(['C1'])).convs, [])
+  assert.deepEqual(compute(here, state, 'U1', kinds, {}, new Set(['C1'])).alerts, [])
 })
 
 test('compute: your own message marks what came before as read; a new DM is known from the match', () => {
@@ -640,6 +649,24 @@ test('Mark as read: New read here and in Slack, Thread read here', async () => {
   await assert.rejects(ask('activity.readAll', { teamId: 'T1', part: 'all' }), (e) => e.code === 'invalid_params')
 })
 
+test('Mute: a muted channel leaves New and the badges, is kept in storage, and comes back unmuted', async () => {
+  const { ask, tick } = fakeOrca()
+  await ask('ws.connect', { token: 'xoxp-acme' })
+  await tick()
+  slackState.matches = [{ channel: { id: 'C1' }, ts: '800.000001', user: 'U2', text: 'deploy failed' }]
+  await tick()
+  assert.deepEqual((await ask('activity.get', { teamId: 'T1' })).activity.convs.map((x) => x.channel), ['C1'])
+  assert.deepEqual((await ask('conv.mute', { teamId: 'T1', channel: 'C1', muted: true })).muted, ['C1'])
+  let answer = await ask('activity.get', { teamId: 'T1' })
+  assert.deepEqual([answer.activity.convs, answer.activity.muted, answer.totals.T1.unread], [[], ['C1'], 0])
+  // Two quick clicks: both land.
+  await Promise.all([ask('conv.mute', { teamId: 'T1', channel: 'C2', muted: true }), ask('conv.mute', { teamId: 'T1', channel: 'C1', muted: false })])
+  answer = await ask('activity.get', { teamId: 'T1' })
+  assert.deepEqual([answer.activity.muted, answer.activity.convs.map((x) => x.channel)], [['C2'], ['C1']])
+  await assert.rejects(ask('conv.mute', { teamId: 'T1', channel: 'C1', muted: 'yes' }), (e) => e.code === 'invalid_params')
+  await assert.rejects(ask('conv.mute', { teamId: 'T9', channel: 'C1', muted: true }), (e) => e.code === 'invalid_params')
+})
+
 test('Slack channel read marks found on the first look survive a worker restart', async () => {
   const first = fakeOrca()
   await first.ask('ws.connect', { token: 'xoxp-acme' })
@@ -827,4 +854,64 @@ test('forward: the permalink goes to the chosen conversation, the comment above;
   assert.equal(slackState.posted.at(-1).channel, 'D77')
   assert.equal(slackState.posted.at(-1).text, 'https://acme.slack.com/archives/C1/p1000001')
   await assert.rejects(ask('message.forward', { teamId: 'T1', channel: 'C1', ts: '1.000001' }), (e) => e.code === 'invalid_params')
+})
+
+test('audio clips: download address, transcript preview; previews as cards; vtt to text', async () => {
+  const { toMessage, vttText } = await import('../src/worker.ts')
+  const m = toMessage(
+    {
+      ts: '1.000001',
+      user: 'U2',
+      text: 'listen <https://www.youtube.com/watch?v=abc>',
+      files: [
+        {
+          name: 'Clip audio.m4a',
+          mimetype: 'audio/mp4',
+          subtype: 'slack_audio',
+          url_private_download: 'https://files.slack.com/files-pri/T1-F1/download/clip.m4a',
+          duration_ms: 12000,
+          transcription: { status: 'complete', preview: { content: 'ne hai 11 in nuovo lead', has_more: true } },
+          vtt: 'https://files.slack.com/files-tmb/T1-F1/clip.vtt'
+        },
+        { name: 'evil.m4a', mimetype: 'audio/mp4', url_private_download: 'https://evil.example/x.m4a' }
+      ],
+      attachments: [
+        { from_url: 'https://www.youtube.com/watch?v=abc', title: 'You Can See Everything', service_name: 'YouTube', thumb_url: 'https://i.ytimg.com/vi/abc/hqdefault.jpg', video_html: '<iframe>' },
+        { fallback: 'a bot card', text: 'a bot card' }
+      ]
+    },
+    'U1'
+  )
+  const [clip, evil] = m.files
+  assert.equal(clip.audio, true)
+  assert.equal(clip.download, 'https://files.slack.com/files-pri/T1-F1/download/clip.m4a')
+  assert.equal(clip.transcript, 'ne hai 11 in nuovo lead')
+  assert.equal(clip.transcriptMore, true)
+  assert.equal(evil.audio, false, 'never a download from another host')
+  assert.deepEqual(m.previews, [{ url: 'https://www.youtube.com/watch?v=abc', title: 'You Can See Everything', text: '', service: 'YouTube', thumb: 'https://i.ytimg.com/vi/abc/hqdefault.jpg', video: true }])
+  assert.ok(m.text.includes('a bot card') && !m.text.includes('You Can See Everything'), 'an unfurl is a card, a bot attachment stays text')
+  // A shared or forwarded Slack message stays text, whole.
+  const shared = toMessage({ ts: '2.000001', user: 'U2', text: '', attachments: [{ from_url: 'https://acme.slack.com/archives/C1/p1', is_msg_unfurl: true, text: 'the forwarded words' }] }, 'U1')
+  assert.deepEqual([shared.previews, shared.text], [[], 'the forwarded words'])
+  // A cue whose text is a number is kept.
+  assert.equal(vttText('WEBVTT\n\n1\n00:00:00.000 --> 00:00:01.000\n11\n\n2\n00:00:01.000 --> 00:00:02.000\nleads'), '11 leads')
+  assert.equal(vttText('WEBVTT\n\n1\n00:00:00.000 --> 00:00:02.000\nciao a tutti\n\n2\n00:00:02.000 --> 00:00:04.000\n<v Speaker>come va</v>'), 'ciao a tutti come va')
+})
+
+test('file.fetch then file.piece: a downloaded clip comes back whole, in pieces', async () => {
+  const { ask } = fakeOrca()
+  await ask('ws.connect', { token: 'xoxp-acme' })
+  const meta = await ask('file.fetch', { teamId: 'T1', url: 'https://files.slack.com/t/clip.m4a' })
+  assert.equal(meta.pieces, 1)
+  assert.equal(calls.at(-1).auth, 'Bearer xoxp-acme')
+  const piece = await ask('file.piece', { id: meta.id, index: 0 })
+  assert.equal(Buffer.from(piece.data, 'base64').length, meta.size)
+  await assert.rejects(ask('file.piece', { id: meta.id, index: 0 }), (e) => e.code === 'conflict', 'read once, then dropped')
+  await assert.rejects(ask('file.fetch', { teamId: 'T1', url: 'https://evil.example/clip.m4a' }), (e) => e.code === 'invalid_params')
+})
+
+test('publicHttps: only https on a public host name', () => {
+  for (const ok of ['https://i.ytimg.com/vi/a/hq.jpg', 'https://cdn.example.com/x.png']) assert.equal(publicHttps(ok), true, ok)
+  for (const bad of ['http://i.ytimg.com/x', 'https://127.0.0.1/x', 'https://192.168.1.4/x', 'https://[::1]/x', 'https://localhost/x', 'https://printer.local/x', 'https://intranet/x', 'https://a:b@cdn.example.com/x', 'nope'])
+    assert.equal(publicHttps(bad), false, bad)
 })
