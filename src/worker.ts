@@ -887,12 +887,31 @@ export default function activate(orca: OrcaWorkerApi): void {
     return r
   }
 
+  /** At most this many conversations are remembered: the event and the storage key stay small. */
+  const RECENT_KEPT = 1000
+
   async function noteRecent(teamId: string, pairs: [string, string][]): Promise<void> {
     const recent = await recentOf(teamId)
     let changed = false
     for (const [channel, ts] of pairs) {
       if (!isId(channel) || !isTs(ts) || (recent[channel] && cmpTs(ts, recent[channel]) <= 0)) continue
       recent[channel] = ts
+      changed = true
+    }
+    // Conversations you left, and the oldest past the cap, are forgotten.
+    const team = teams.get(teamId)
+    if (team) {
+      const mine = new Set(team.convs.map((c) => c.id))
+      for (const channel of Object.keys(recent))
+        if (!mine.has(channel)) {
+          delete recent[channel]
+          changed = true
+        }
+    }
+    const entries = Object.entries(recent)
+    if (entries.length > RECENT_KEPT) {
+      entries.sort((a, b) => cmpTs(b[1], a[1]))
+      for (const [channel] of entries.slice(RECENT_KEPT)) delete recent[channel]
       changed = true
     }
     if (changed && (await list()).some((w) => w.teamId === teamId))
@@ -1071,7 +1090,9 @@ export default function activate(orca: OrcaWorkerApi): void {
       await refreshReadMarks(teamId, key, hits, state)
       if (!(await alive())) return dropIfGone(teamId)
       lastHits.set(teamId, hits)
-      await noteRecent(teamId, hits.map((h) => [h.channel, h.ts]))
+      // Only conversations you are in: search also finds public channels you never joined.
+      const mine = new Set((teams.get(teamId)?.convs ?? []).map((c) => c.id))
+      await noteRecent(teamId, hits.filter((h) => mine.has(h.channel) || h.kind).map((h) => [h.channel, h.ts]))
       if (!state.baselined) {
         Object.assign(state, baseline(hits, state, readMarks(teamId), selfOf(teamId, await list())))
         await saveState(teamId)

@@ -803,3 +803,15 @@ test('recent: the newest message seen per conversation, from the search and from
   await ask('ws.disconnect', { teamId: 'T1' })
   assert.equal(storage.has('recent.T1'), false)
 })
+
+test('recent: only your conversations, and channels you left are dropped', async () => {
+  const { ask, tick } = fakeOrca()
+  await ask('ws.connect', { token: 'xoxp-acme' })
+  await ask('team.load', { teamId: 'T1' })
+  slackState.matches = [
+    { channel: { id: 'C1' }, ts: '900.000001', user: 'U2', text: 'mine' },
+    { channel: { id: 'C77' }, ts: '901.000001', user: 'U2', text: 'a public channel I never joined' }
+  ]
+  await tick()
+  assert.deepEqual(Object.keys((await ask('activity.get', { teamId: 'T1' })).activity.recent), ['C1'])
+})
