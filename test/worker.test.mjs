@@ -2,7 +2,7 @@
 // node --experimental-strip-types --test test/
 import assert from 'node:assert/strict'
 import { beforeEach, test } from 'node:test'
-import activate, { SCOPES, STATE_VERSION, baseline, compute, deactivate, emptyState, fitPage, plainLine, sinceDay, toHit } from '../src/worker.ts'
+import activate, { OPTIONAL_SCOPES, SCOPES, STATE_VERSION, baseline, compute, deactivate, emptyState, fitPage, plainLine, sinceDay, toHit } from '../src/worker.ts'
 
 const ALL_SCOPES = SCOPES.join(',')
 let calls
@@ -87,6 +87,10 @@ function fakeSlack() {
     }
     if (method === 'conversations.info') return json({ ok: true, channel: { id: params.channel, ...(slackState.lastRead?.[params.channel] ? { last_read: slackState.lastRead[params.channel] } : {}) } })
     if (method === 'conversations.mark') return json({ ok: true })
+    if (method === 'team.info') {
+      if (!slackState.teamRead) return json({ ok: false, error: 'missing_scope', needed: 'team:read' })
+      return json({ ok: true, team: { id: 'T1', icon: { image_88: 'https://avatars.slack-edge.com/team_88.png' } } })
+    }
     if (method === 'conversations.members') {
       if (!params.cursor) return json({ ok: true, members: ['U1', 'U2'], response_metadata: { next_cursor: 'm2' } })
       return json({ ok: true, members: ['U8'], response_metadata: { next_cursor: '' } })
@@ -574,7 +578,7 @@ test('a failed refresh of an old channel list does not stop the notifications', 
 test('the scopes the worker checks are exactly the manifest scopes', async () => {
   const { readFile } = await import('node:fs/promises')
   const file = JSON.parse(await readFile(new URL('../slack-app-manifest.json', import.meta.url), 'utf8'))
-  assert.deepEqual([...SCOPES].sort(), [...file.oauth_config.scopes.user].sort())
+  assert.deepEqual([...SCOPES, ...OPTIONAL_SCOPES].sort(), [...file.oauth_config.scopes.user].sort())
 })
 
 test('first look v2: recent replies in your threads stay new; Slack channel marks count; nothing alerts', () => {
@@ -772,4 +776,18 @@ test('fitPage: many medium messages leave out the oldest; a thread keeps its par
   const thread = fitPage(many, true)
   assert.equal(thread[0].ts, '1000.0', 'the parent stays')
   assert.ok(Buffer.byteLength(JSON.stringify(thread)) <= 900_000)
+})
+
+test('workspace logo: only with team:read, fetched without the token, asked again after a reconnect', async () => {
+  const { ask, storage } = fakeOrca()
+  await ask('ws.connect', { token: 'xoxp-acme' })
+  assert.deepEqual((await ask('ws.icons')).icons, {}, 'no team:read: letters stay, no error')
+  slackState.teamRead = true
+  assert.deepEqual((await ask('ws.icons')).icons, {}, 'the answer is kept a day')
+  await ask('ws.connect', { token: 'xoxp-acme' })
+  const { icons } = await ask('ws.icons')
+  assert.equal(icons.T1, 'data:image/jpeg;base64,/9j/')
+  assert.ok(calls.filter((c) => c.method === 'AVATAR' && c.url.includes('team_88')).every((c) => c.auth === undefined))
+  await ask('ws.disconnect', { teamId: 'T1' })
+  assert.equal(storage.has('teamicon.T1'), false)
 })

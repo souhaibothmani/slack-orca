@@ -278,3 +278,10 @@ test('links: a URL Slack can use, and the token that keeps it on its word', () =
   assert.equal(L.encode(text, [t]), 'see the doc and the <https://a.io|doc>')
   assert.equal(L.encode('a <b> link', [L.linkToken('a ', '<b>', 'https://a.io')]), 'a <https://a.io|&lt;b&gt;> link')
 })
+
+test('standsAlone: a link label must be whole words', () => {
+  assert.equal(L.standsAlone('see ', 'doc', ' now'), true)
+  assert.equal(L.standsAlone('see ', 'doc', 's now'), false)
+  assert.equal(L.standsAlone('see @', 'doc', ''), false)
+  assert.equal(L.standsAlone('', 'doc', ''), true)
+})

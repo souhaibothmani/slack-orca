@@ -14,6 +14,8 @@ declare module 'orca' {
     /** One page of a conversation, oldest first. No `before` = the newest page. `cached`: the copy
      *  kept from last time, without asking Slack (null when there is none). */
     'history.load': { input: { teamId: string; channel: string; before?: string; cached?: boolean; readMark?: boolean }; output: HistoryPage | null }
+    /** Workspace logos as data: URLs; a workspace without one (or without team:read) is left out. */
+    'ws.icons': { output: { icons: Record<string, string> } }
     /** Who is in a conversation (up to 1,000; `more` when there are more). */
     'conv.members': { input: { teamId: string; channel: string }; output: { ids: string[]; more: boolean; users: SlackUser[] } }
     /** Profile pictures as data: URLs, up to 40 per call; people without one, or past the answer's

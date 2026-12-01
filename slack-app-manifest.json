@@ -23,7 +23,8 @@
         "mpim:write",
         "reactions:write",
         "files:read",
-        "files:write"
+        "files:write",
+        "team:read"
       ]
     }
   },

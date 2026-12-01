@@ -10,6 +10,7 @@ import {
   firstUnread,
   cleanUrl,
   linkToken,
+  standsAlone,
   toggleWrap,
   searchEmoji,
   whoReacted,
@@ -170,6 +171,8 @@ const S = {
   linkCopied: null,
   /** The URL field of "Link": { field, start, end, url }. */
   linkFor: null,
+  /** Workspace logos: teamId -> data: URL (only when the token has team:read). */
+  teamIcons: {},
   menu: false,
   pending: 0,
   error: null,
@@ -294,6 +297,7 @@ function go(nav) {
   S.confirmDelete = null
   S.profile = null
   S.emojiFor = null
+  S.linkFor = null
   try {
     localStorage.setItem(NAV_KEY, JSON.stringify(nav))
   } catch {}
@@ -407,10 +411,24 @@ async function openDm(userId) {
   await openConv(answer.conv.id)
 }
 
+async function loadIcons() {
+  const answer = await request('ws.icons', undefined, { timeoutMs: 60_000 }).catch(() => null)
+  if (!answer) return
+  S.teamIcons = answer.icons
+  render()
+}
+
+/** The workspace's logo when Slack gives one, else its letters. */
+function wsLogo(w, small = true) {
+  const data = S.teamIcons[w.teamId]
+  return data ? h('img', { class: `avatar${small ? ' small' : ''} ws-logo`, src: data, alt: '', 'aria-hidden': 'true' }) : avatar(w.teamId, w.name, small)
+}
+
 async function loadWorkspaces() {
   const answer = await run(() => request('ws.list'))
   if (!answer) return
   setWorkspaces(answer.workspaces, true)
+  void loadIcons()
 }
 
 /** `startup`: reopen the conversation saved in the nav. Later calls (another panel added or removed
@@ -437,6 +455,7 @@ async function connect(token) {
   if (!answer) return
   S.token = ''
   S.workspaces = answer.workspaces
+  void loadIcons()
   S.teams.delete(answer.workspace.teamId)
   switchTeam(answer.workspace.teamId)
 }
@@ -828,6 +847,7 @@ async function saveEdit() {
   if (!answer) return
   forgetLocal(e.ts)
   S.editing = null
+  if (S.linkFor?.field === 'edit') S.linkFor = null
   if (S.nav.screen === 'thread') await refreshThread(true)
   else await refreshConv(true)
 }
@@ -1312,6 +1332,7 @@ function editor() {
   return h(
     'div',
     { class: 'editing' },
+    formatBar('edit'),
     h('div', { class: 'compose-wrap' }, picker('edit'),
       h('textarea', {
         class: 'compose-field',
@@ -1330,6 +1351,7 @@ function editor() {
           if (pickKey(ev, 'edit') || formatKey(ev, 'edit')) return
           if (ev.key === 'Escape') {
             S.editing = null
+            if (S.linkFor?.field === 'edit') S.linkFor = null
             render()
           } else if (ev.key === 'Enter' && !ev.shiftKey && !ev.isComposing) {
             ev.preventDefault()
@@ -1342,7 +1364,7 @@ function editor() {
     h(
       'div',
       { class: 'edit-actions' },
-      h('button', { class: 'btn ghost', onclick: () => ((S.editing = null), render()) }, 'Cancel'),
+      h('button', { class: 'btn ghost', onclick: () => ((S.editing = null), S.linkFor?.field === 'edit' && (S.linkFor = null), render()) }, 'Cancel'),
       h('button', { class: 'btn primary', disabled: busy() || !e.text.trim(), onclick: saveEdit }, 'Save')
     )
   )
@@ -1432,12 +1454,25 @@ function fieldEl(field) {
   return root.querySelector(`[data-k="${CSS.escape(field)}"]`)
 }
 
-/** Applies a new text and selection to a composer or edit field and its state. */
+/**
+ * Applies a new text and selection to a composer or edit field and its state. Only the changed
+ * part is replaced, with the browser's own insert, so Cmd/Ctrl+Z can undo it.
+ */
 function setField(field, el, next) {
   const state = holder(field)
-  el.value = next.value
-  if (state) state.text = next.value
+  const old = el.value
+  let head = 0
+  while (head < old.length && head < next.value.length && old[head] === next.value[head]) head++
+  let tail = 0
+  while (tail < old.length - head && tail < next.value.length - head && old[old.length - 1 - tail] === next.value[next.value.length - 1 - tail]) tail++
   el.focus()
+  el.setSelectionRange(head, old.length - tail)
+  let done = false
+  try {
+    done = document.execCommand('insertText', false, next.value.slice(head, next.value.length - tail))
+  } catch {}
+  if (!done || el.value !== next.value) el.value = next.value
+  if (state) state.text = next.value
   el.setSelectionRange(next.start, next.end)
   autoGrow(el)
   render()
@@ -1453,7 +1488,9 @@ function applyMark(field, kind) {
 function startLink(field) {
   const el = fieldEl(field)
   if (!el) return
-  S.linkFor = { field, start: el.selectionStart ?? el.value.length, end: el.selectionEnd ?? el.value.length, url: '' }
+  const start = el.selectionStart ?? el.value.length
+  const end = el.selectionEnd ?? el.value.length
+  S.linkFor = { field, start, end, text: el.value.slice(start, end), url: '' }
   render()
   fieldEl('link-url')?.focus()
 }
@@ -1468,14 +1505,29 @@ function addLink() {
   }
   const el = fieldEl(l.field)
   const state = holder(l.field)
-  S.linkFor = null
-  if (!el || !state) return render()
+  if (!el || !state) return cancelLink()
   const value = el.value
-  const label = value.slice(l.start, l.end).trim() || url
-  const before = value.slice(0, l.start)
-  const next = before + label + value.slice(l.end)
+  if (value.slice(l.start, l.end) !== l.text) {
+    S.error = 'The text changed: select the words for the link again.'
+    S.linkFor = null
+    return render()
+  }
+  // Spaces around the selection stay outside the link.
+  const lead = l.text.length - l.text.trimStart().length
+  const trail = l.text.length - l.text.trimEnd().length
+  const start = l.start + lead
+  const end = l.end - trail
+  const chosen = value.slice(start, end)
+  const label = chosen || url
+  const before = value.slice(0, start)
+  const after = value.slice(end)
+  if (!standsAlone(before, label, after)) {
+    S.error = 'Select whole words for a link (not part of a word, and not right after @ or #).'
+    return render()
+  }
+  S.linkFor = null
   state.tokens = [...state.tokens, linkToken(before, label, url)]
-  setField(l.field, el, { value: next, start: l.start + label.length, end: l.start + label.length })
+  setField(l.field, el, { value: before + label + after, start: start + label.length, end: start + label.length })
 }
 
 function cancelLink() {
@@ -1733,7 +1785,7 @@ function wsMenu() {
       h(
         'button',
         { class: 'item', onclick: () => switchTeam(w.teamId) },
-        avatar(w.teamId, w.name, true),
+        wsLogo(w),
         h('span', { class: 'grow' }, w.name),
         badge(S.totals[w.teamId]?.unread ?? 0, (S.totals[w.teamId]?.mentions ?? 0) > 0),
         w.teamId === S.nav.team ? icon('check') : null
@@ -1810,6 +1862,7 @@ function homeScreen() {
     h(
       'button',
       { class: 'ws-btn', 'aria-label': 'Switch workspace', onclick: (e) => (e.stopPropagation(), (S.menu = !S.menu), render()) },
+      w && S.teamIcons[w.teamId] ? wsLogo(w) : null,
       h('span', { class: 'ws-name' }, w?.name ?? 'Slack'),
       othersUnread() ? h('span', { class: 'dot', title: 'News in another workspace' }) : null,
       icon('chevron')

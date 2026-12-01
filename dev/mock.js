@@ -102,6 +102,8 @@ const answers = {
     return { message: msg }
   },
   'activity.get': ({ teamId }) => ({ activity: activity[teamId] ?? null, totals }),
+  // Acme has a logo (its token has team:read), Side Project does not.
+  'ws.icons': () => ({ icons: { T1: 'data:image/svg+xml;base64,' + btoa('<svg xmlns="http://www.w3.org/2000/svg" width="88" height="88"><rect width="88" height="88" rx="18" fill="#e0533a"/><text x="22" y="62" font-size="48" font-weight="700" fill="#fff">A</text></svg>') } }),
   'conv.read': (p) => {
     window.__read = (window.__read || []).concat([p.channel])
     window.__readTs = (window.__readTs || []).concat([p.ts])

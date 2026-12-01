@@ -32,6 +32,8 @@ export const SCOPES = [
 ]
 /** The search loop refreshes its channel list this often; a new DM is known from the search itself. */
 const TEAM_REFRESH_MS = 20 * 60_000
+/** In the manifest, used when the token has it, never required: team:read gives the workspace logo. */
+export const OPTIONAL_SCOPES = ['team:read']
 /** The worker looks for new messages in every connected workspace this often. */
 export const ACTIVITY_MS = 20_000
 /** Only Slack's own file host ever sees the token (file object docs: "Only send this header to a Slack file host"). */
@@ -567,6 +569,9 @@ export default function activate(orca: OrcaWorkerApi): void {
       avatars.delete(workspace.teamId)
       for (const k of ['activity', 'team', 'history', 'avatars']) await orca.storage.delete(`${k}.${workspace.teamId}`)
     }
+    // A new token may have team:read now: look for the logo again.
+    teamIcons.delete(workspace.teamId)
+    await orca.storage.delete(`teamicon.${workspace.teamId}`)
     const others = (await list()).filter((w) => w.teamId !== workspace.teamId)
     const workspaces = [...others, workspace]
     await orca.storage.set(LIST_KEY, workspaces as unknown as never)
@@ -587,7 +592,8 @@ export default function activate(orca: OrcaWorkerApi): void {
     forget(teamId)
     histories.delete(teamId)
     avatars.delete(teamId)
-    for (const k of ['activity', 'team', 'history', 'avatars']) await orca.storage.delete(`${k}.${teamId}`)
+    teamIcons.delete(teamId)
+    for (const k of ['activity', 'team', 'history', 'avatars', 'teamicon']) await orca.storage.delete(`${k}.${teamId}`)
     orca.panels.post('ws.changed', { workspaces })
     return { workspaces }
   })
@@ -695,6 +701,41 @@ export default function activate(orca: OrcaWorkerApi): void {
   })
 
   // ---------- members and profile pictures ----------
+
+  // ---------- workspace logos (team.info, needs the optional team:read) ----------
+
+  const teamIcons = new Map<string, { data: string | null; at: number }>()
+
+  async function teamIcon(ws: Workspace): Promise<string | null> {
+    const key = `teamicon.${ws.teamId}`
+    let entry = teamIcons.get(ws.teamId) ?? ((await orca.storage.get(key).catch(() => null)) as unknown as { data: string | null; at: number } | null)
+    // Asked again once a day: a new logo, or a token that got team:read since.
+    if (!entry || Date.now() - entry.at > 24 * 60 * 60_000) {
+      let data: string | null = null
+      try {
+        const info = await slack(await token(ws.teamId), 'team.info')
+        const icon = info.team?.icon
+        const url = icon && !icon.image_default ? icon.image_88 || icon.image_68 || icon.image_44 : null
+        if (typeof url === 'string' && AVATAR_HOST.test(url)) data = await fetchAvatar(url)
+      } catch (error) {
+        // Without team:read (missing_scope) the letters stay; nothing to tell the person.
+        if ((error as Fail).code !== 'not_permitted' && (error as Fail).slack !== 'missing_scope') orca.log(`team.info ${ws.teamId}: ${(error as Error).message}`)
+      }
+      entry = { data, at: Date.now() }
+      if ((await list()).some((w) => w.teamId === ws.teamId)) await orca.storage.set(key, entry as unknown as never).catch(() => undefined)
+    }
+    teamIcons.set(ws.teamId, entry)
+    return entry.data
+  }
+
+  orca.panels.handle('ws.icons', async () => {
+    const icons: Record<string, string> = {}
+    for (const ws of await list()) {
+      const data = await teamIcon(ws)
+      if (data) icons[ws.teamId] = data
+    }
+    return { icons }
+  })
 
   orca.panels.handle('conv.members', async ({ teamId, channel }) => {
     if (!isId(channel)) throw fail('invalid_params', 'Unknown conversation.')

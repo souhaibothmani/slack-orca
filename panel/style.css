@@ -1743,3 +1743,13 @@ body.dragging .drop-zone {
 .link-row .btn {
   height: 28px;
 }
+
+/* ---------- workspace logos ---------- */
+
+img.ws-logo {
+  object-fit: cover;
+}
+
+.ws-btn img.ws-logo {
+  margin-right: 4px;
+}

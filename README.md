@@ -92,10 +92,14 @@ scopes below, then keeps it in the OS keychain (plugin storage when the machine 
 
 User Token Scopes: `channels:read groups:read im:read mpim:read channels:history groups:history
 im:history mpim:history users:read chat:write search:read im:write channels:write groups:write
-mpim:write reactions:write files:read files:write`.
+mpim:write reactions:write files:read files:write`, and optionally `team:read`.
 
 `channels:write`, `groups:write`, `im:write` and `mpim:write` are what Slack asks for marking as
 read and opening DMs. They also allow creating and archiving channels; the plugin never does.
+
+`team:read` is optional: with it the switcher shows the workspace's logo, without it the letters.
+To add it to an app made before: OAuth & Permissions → User Token Scopes → add `team:read` →
+Reinstall, then paste the token again with **Add workspace** (the workspace keeps its data).
 
 ## How it works
 

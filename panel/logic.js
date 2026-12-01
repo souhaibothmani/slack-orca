@@ -528,7 +528,8 @@ export const MANIFEST = {
         'mpim:write',
         'reactions:write',
         'files:read',
-        'files:write'
+        'files:write',
+        'team:read'
       ]
     }
   },
@@ -578,4 +579,9 @@ export function cleanUrl(raw) {
  */
 export function linkToken(before, label, url) {
   return { label, token: `<${url}|${escapeSlack(label)}>`, once: true, nth: count(before, label) }
+}
+
+/** True when `label` stands as a whole word between `before` and `after`, as encode needs it. */
+export function standsAlone(before, label, after) {
+  return label.length > 0 && /(^|[^\w@#])$/.test(before) && !/^\w/.test(after)
 }
