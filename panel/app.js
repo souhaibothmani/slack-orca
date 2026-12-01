@@ -1357,7 +1357,7 @@ function message(m, prev, { inThread = false } = {}) {
     h(
       'div',
       { class: 'content' },
-      head ? h('div', { class: 'meta' }, person(authorOf(m), 'author'), h('span', { class: 'time' }, clock(m.ts))) : null,
+      head ? h('div', { class: 'meta' }, person(authorOf(m), 'author'), h('span', { class: 'time' }, m.pending ? 'sending…' : clock(m.ts))) : null,
       profileCard(m),
       editing
         ? editor()
