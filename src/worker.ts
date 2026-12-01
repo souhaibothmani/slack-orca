@@ -892,8 +892,11 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   async function noteRecent(teamId: string, pairs: [string, string][]): Promise<void> {
     const recent = await recentOf(teamId)
+    const known = teams.get(teamId) ? new Set(teams.get(teamId)!.convs.map((c) => c.id)) : null
     let changed = false
     for (const [channel, ts] of pairs) {
+      // Not in the loaded list yet: it would be pruned below and rewrite storage for nothing.
+      if (known && !known.has(channel)) continue
       if (!isId(channel) || !isTs(ts) || (recent[channel] && cmpTs(ts, recent[channel]) <= 0)) continue
       recent[channel] = ts
       changed = true
