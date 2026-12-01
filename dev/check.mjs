@@ -126,17 +126,39 @@ const afterLine = await page.locator('.new-line + .msg .text').first().textConte
 if (!afterLine?.startsWith('Thanks!')) fail('New messages line in the wrong place: ' + afterLine)
 await snap('4-conversation')
 
-// Copy link: the thread's link, or the link selected in a field when the clipboard is blocked.
+// Copy link: one click copies, a small "Copied" shows, nothing else opens.
+// As in Orca, the clipboard API is refused; the copy event shows what was put on the clipboard.
+await page.evaluate(() => {
+  navigator.clipboard.writeText = () => Promise.reject(new DOMException('denied', 'NotAllowedError'))
+  document.addEventListener('copy', (e) => {
+    const f = e.target
+    window.__copied = f.value?.slice(f.selectionStart, f.selectionEnd) ?? ''
+  })
+})
 await page.locator('.msg', { hasText: 'Can we move the review' }).hover()
 await page.click('.replies-link')
-await page.waitForSelector('.flash.on >> text=Copied').catch(() => page.waitForSelector('[aria-label="Slack link"]'))
-if (await page.isVisible('text=Link copied')) fail('a banner shows instead of the small Copied label')
-const linkField = await page.$('[aria-label="Slack link"]')
-if (linkField) {
-  const link = await linkField.inputValue()
-  if (!link.startsWith('https://acme.slack.com/archives/C2/p')) fail('copied link: ' + link)
-  await page.click('[aria-label="Close link"]')
-}
+await page.waitForSelector('.flash.on >> text=Copied')
+if (await page.isVisible('[aria-label="Slack link"]')) fail('a link field shows after copy')
+const copiedText = await page.evaluate(() => window.__copied)
+if (!copiedText?.startsWith('https://acme.slack.com/archives/C2/p')) fail('copied link: ' + copiedText)
+// From the keyboard, with the caret in the message box: the focus stays on the button, the caret in the box.
+await page.locator(compose).click()
+await page.keyboard.type('draft')
+await page.locator('.replies-link').focus()
+await page.waitForSelector('.flash.on', { state: 'hidden', timeout: 5000 })
+await page.evaluate(() => (window.__copied = ''))
+await page.keyboard.press('Enter')
+await page.waitForSelector('.flash.on')
+if (!(await page.evaluate(() => window.__copied)).startsWith('https://acme.slack.com/archives/C2/p')) fail('Enter on Copy link did not copy')
+const after = await page.evaluate(() => ({
+  focus: document.activeElement?.className,
+  caretInBox: document.querySelector('[aria-label="Message"]').contains(document.getSelection().anchorNode)
+}))
+if (!String(after.focus).includes('replies-link')) fail('copy moved the focus to ' + after.focus)
+if (!after.caretInBox) fail('copy lost the caret in the message box')
+await page.locator(compose).click()
+await page.keyboard.press('Control+A')
+await page.keyboard.press('Backspace')
 await snap('4a-copy-link')
 
 // The image opens over the whole panel; Esc closes it.

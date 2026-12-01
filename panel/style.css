@@ -1538,12 +1538,6 @@ img.avatar {
   color: #2bac76;
 }
 
-.copied-link {
-  flex: 1;
-  min-width: 0;
-  margin: 0;
-}
-
 .replies-row {
   display: flex;
   align-items: center;

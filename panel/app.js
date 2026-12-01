@@ -176,8 +176,6 @@ const S = {
   /** Connect: the manifest box is open; 'copied' or 'select' after the copy button. */
   manifestOpen: false,
   copied: null,
-  /** After "Copy link": { ok } or, when the clipboard is blocked, { ok: false, url } to copy by hand. */
-  linkCopied: null,
   /** The URL field of "Link": { field, start, end, url }. */
   linkFor: null,
   /** Workspace logos: teamId -> data: URL (only when the token has team:read). */
@@ -346,8 +344,6 @@ function sendFocus() {
 }
 
 function go(nav) {
-  // The copy-by-hand link belongs to the screen it came from.
-  if (nav.team !== S.nav.team || nav.screen === 'home') S.linkCopied = null
   if (nav.team !== S.nav.team || nav.channel !== S.nav.channel || nav.screen !== S.nav.screen || nav.thread !== S.nav.thread) {
     if (nav.team !== S.nav.team || nav.channel !== S.nav.channel) askedImgs.clear()
     // The controls leave the screen: so does the sound, also a clip still downloading.
@@ -1221,7 +1217,6 @@ function page(head, body, foot, bodyClass = '') {
     { class: 'page' },
     head ? h('div', { class: 'head' }, head) : null,
     errorBanner(),
-    copiedNote(),
     forwardedNote(),
     h('div', { class: `body ${bodyClass}`, key: 'body' }, body),
     foot ? h('div', { class: 'foot' }, foot) : null
@@ -1239,7 +1234,6 @@ function errorBanner() {
   )
 }
 
-/** "Link copied", or the link selected in a field when Orca blocks the clipboard. */
 /** A small "Copied" label next to the button, for 3 s, outside the redrawn tree. */
 const flash = h('div', { class: 'flash', role: 'status', 'aria-live': 'polite' })
 document.body.append(flash)
@@ -1261,46 +1255,41 @@ function showFlash(anchor, text) {
   flashTimer = setTimeout(() => flash.classList.remove('on'), 3000)
 }
 
-async function copyLink(url, anchor) {
+/**
+ * Puts `text` on the clipboard; answers whether it worked. Orca's frame denies every permission,
+ * so the clipboard API fails there; a copy from a hidden field during the click needs none.
+ */
+function copyText(text) {
+  const keep = document.activeElement
+  // One selection per document: the message box's caret comes back after the copy.
+  const sel = document.getSelection()
+  const caret = sel?.rangeCount ? sel.getRangeAt(0).cloneRange() : null
+  const field = h('textarea', { readonly: true, 'aria-hidden': 'true' })
+  field.style.cssText = 'position:fixed;top:0;left:-9999px;opacity:0'
+  field.value = text
+  document.body.append(field)
+  field.select()
+  let done = false
+  try {
+    done = document.execCommand('copy')
+  } catch {}
+  field.remove()
+  // The caret first: a range put back in the message box also focuses it, so the focus comes after.
+  if (caret?.startContainer.isConnected) {
+    sel.removeAllRanges()
+    sel.addRange(caret)
+  }
+  keep?.focus?.({ preventScroll: true })
+  if (!done) void navigator.clipboard?.writeText(text).catch(() => undefined)
+  return done
+}
+
+function copyLink(url, anchor) {
   if (!url) {
     S.error = 'No Slack link for this workspace.'
     return render()
   }
-  let done = false
-  try {
-    await navigator.clipboard.writeText(url)
-    done = true
-  } catch {}
-  if (done) {
-    showFlash(anchor, 'Copied')
-    return
-  }
-  // The clipboard is blocked here: show the link, selected, to copy by hand.
-  S.linkCopied = { ok: false, url }
-  render()
-  const field = root.querySelector('[data-k="copied-link"]')
-  field?.focus()
-  field?.select()
-}
-
-function copiedNote() {
-  const c = S.linkCopied
-  if (!c) return null
-  return h(
-    'div',
-    { class: 'banner ok' },
-    icon('link'),
-    h('input', {
-      class: 'field small copied-link',
-      key: 'copied-link',
-      keep: true,
-      readonly: true,
-      value: c.url,
-      'aria-label': 'Slack link',
-      onkeydown: (e) => e.key === 'Escape' && ((S.linkCopied = null), render())
-    }),
-    h('button', { class: 'icon-btn', title: 'Close', 'aria-label': 'Close link', onclick: () => ((S.linkCopied = null), render()) }, icon('x'))
-  )
+  showFlash(anchor, copyText(url) ? 'Copied' : 'Copy failed')
 }
 
 function iconButton(name, label, onclick, opts = {}) {
