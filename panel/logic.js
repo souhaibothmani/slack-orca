@@ -118,16 +118,20 @@ export function matches(text, query) {
   return asked.every((q) => words.some((w) => w.startsWith(q)))
 }
 
-/** Sidebar sections: channels (public and private), then DMs and group DMs, each by name. */
-export function sections(ctx, convs, query = '') {
+/**
+ * Sidebar sections: channels (public and private), then DMs and group DMs, the most recent first,
+ * as Slack orders them. `recent` is the newest message seen per conversation; without one, Slack's
+ * own "changed" time; then the name.
+ */
+export function sections(ctx, convs, query = '', recent = {}) {
   const named = convs
     .filter((c) => !(c.kind === 'dm' && ctx.users.get(c.userId)?.deleted))
-    .map((c) => ({ conv: c, title: convTitle(ctx, c) }))
+    .map((c) => ({ conv: c, title: convTitle(ctx, c), when: Math.max(Number(String(recent[c.id] ?? '0').split('.')[0]), c.updated ?? 0) }))
     .filter((x) => !query.trim() || matches(x.title, query))
-  const byTitle = (a, b) => fold(a.title).localeCompare(fold(b.title))
+  const byRecent = (a, b) => b.when - a.when || fold(a.title).localeCompare(fold(b.title))
   return {
-    channels: named.filter((x) => x.conv.kind === 'channel' || x.conv.kind === 'private').sort(byTitle),
-    dms: named.filter((x) => x.conv.kind === 'dm' || x.conv.kind === 'group').sort(byTitle)
+    channels: named.filter((x) => x.conv.kind === 'channel' || x.conv.kind === 'private').sort(byRecent),
+    dms: named.filter((x) => x.conv.kind === 'dm' || x.conv.kind === 'group').sort(byRecent)
   }
 }
 

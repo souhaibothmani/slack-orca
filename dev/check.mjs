@@ -54,6 +54,8 @@ if (news.length !== 4 || !news[0].startsWith('#web-dev') || !news[3].startsWith(
 if (!(await page.isVisible('.ws-btn .dot'))) fail('no dot for news in the other workspace')
 if (await page.isVisible('text=Old Person')) fail('DM with a deleted person is listed')
 if (!(await page.isVisible('.row.unread >> text=general'))) fail('unread channel not bold')
+const order = await page.locator('.section.fold:has-text("Channels") ~ .row-wrap .name').allTextContents()
+if (order.slice(0, 2).join('|') !== 'web-dev|general') fail('channels not most recent first: ' + order.join('|'))
 
 // "Mark as read" clears Thread at once.
 await page.click('.section:has-text("Thread") .read-all')

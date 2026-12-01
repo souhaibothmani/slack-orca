@@ -1753,3 +1753,18 @@ img.ws-logo {
 .ws-btn img.ws-logo {
   margin-right: 4px;
 }
+
+/* ---------- "Show N more" under Direct messages ---------- */
+
+.more-dms {
+  display: block;
+  margin: 2px 8px 0;
+  padding: 4px 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.more-dms:hover {
+  color: var(--fg);
+  text-decoration: underline;
+}

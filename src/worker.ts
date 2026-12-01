@@ -152,7 +152,9 @@ export function toUser(raw: Raw): SlackUser {
 
 export function toConv(raw: Raw): Conv {
   const kind = raw.is_im ? 'dm' : raw.is_mpim ? 'group' : raw.is_private || raw.is_group ? 'private' : 'channel'
-  return { id: String(raw.id), kind, name: kind === 'dm' ? '' : String(raw.name ?? ''), userId: kind === 'dm' ? String(raw.user ?? '') : null }
+  // Slack's own "changed" time (ms), else the creation (s): an order for chats with no recent message.
+  const updated = Number(raw.updated) > 0 ? Math.floor(Number(raw.updated) / 1000) : Number(raw.created) > 0 ? Number(raw.created) : 0
+  return { id: String(raw.id), kind, name: kind === 'dm' ? '' : String(raw.name ?? ''), userId: kind === 'dm' ? String(raw.user ?? '') : null, updated }
 }
 
 export function toMessage(raw: Raw, selfId: string): SlackMessage {
@@ -567,7 +569,8 @@ export default function activate(orca: OrcaWorkerApi): void {
       forget(workspace.teamId)
       histories.delete(workspace.teamId)
       avatars.delete(workspace.teamId)
-      for (const k of ['activity', 'team', 'history', 'avatars']) await orca.storage.delete(`${k}.${workspace.teamId}`)
+      recents.delete(workspace.teamId)
+      for (const k of ['activity', 'team', 'history', 'avatars', 'recent']) await orca.storage.delete(`${k}.${workspace.teamId}`)
     }
     // A new token may have team:read now: look for the logo again.
     teamIcons.delete(workspace.teamId)
@@ -593,7 +596,8 @@ export default function activate(orca: OrcaWorkerApi): void {
     histories.delete(teamId)
     avatars.delete(teamId)
     teamIcons.delete(teamId)
-    for (const k of ['activity', 'team', 'history', 'avatars', 'teamicon']) await orca.storage.delete(`${k}.${teamId}`)
+    recents.delete(teamId)
+    for (const k of ['activity', 'team', 'history', 'avatars', 'teamicon', 'recent']) await orca.storage.delete(`${k}.${teamId}`)
     orca.panels.post('ws.changed', { workspaces })
     return { workspaces }
   })
@@ -693,6 +697,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     ])
     const selfId = selfOf(teamId, await list())
     const messages = ((raw.messages as Raw[]) ?? []).map((m) => toMessage(m, selfId)).reverse()
+    if (!before && messages.length) await noteRecent(teamId, [[channel, messages[messages.length - 1].ts]])
     const fit = fitPage(messages)
     // Old messages left out to fit: "Load older" must still reach them.
     const hasMore = Boolean(raw.has_more) || fit.length < messages.length
@@ -867,6 +872,32 @@ export default function activate(orca: OrcaWorkerApi): void {
   // ---------- new activity: one search of every workspace each 20 s ----------
 
   const stateKey = (teamId: string) => `activity.${teamId}`
+
+  /** The newest message seen per conversation (search, opened chats, sends): the sidebar's order. */
+  const recents = new Map<string, Promise<Record<string, string>>>()
+  function recentOf(teamId: string): Promise<Record<string, string>> {
+    let r = recents.get(teamId)
+    if (!r) {
+      r = orca.storage
+        .get(`recent.${teamId}`)
+        .then((v) => (v && typeof v === 'object' && !Array.isArray(v) ? (v as unknown as Record<string, string>) : {}))
+        .catch(() => ({}))
+      recents.set(teamId, r)
+    }
+    return r
+  }
+
+  async function noteRecent(teamId: string, pairs: [string, string][]): Promise<void> {
+    const recent = await recentOf(teamId)
+    let changed = false
+    for (const [channel, ts] of pairs) {
+      if (!isId(channel) || !isTs(ts) || (recent[channel] && cmpTs(ts, recent[channel]) <= 0)) continue
+      recent[channel] = ts
+      changed = true
+    }
+    if (changed && (await list()).some((w) => w.teamId === teamId))
+      await orca.storage.set(`recent.${teamId}`, recent as unknown as never).catch((e) => orca.log(`recent not saved: ${(e as Error).message}`))
+  }
   /** A disconnected workspace leaves no badge or mark behind. */
   function forget(teamId: string): void {
     states.delete(teamId)
@@ -944,9 +975,10 @@ export default function activate(orca: OrcaWorkerApi): void {
     const selfId = selfOf(teamId, await list())
     const { convs, threads, alerts } = compute(lastHits.get(teamId) ?? [], state, selfId, kinds, readMarks(teamId))
     const before = activities.get(teamId)
-    const activity: Activity = { teamId, checkedAt: Date.now(), error, convs, threads, scanned: (lastHits.get(teamId) ?? []).length }
+    const activity: Activity = { teamId, checkedAt: Date.now(), error, convs, threads, scanned: (lastHits.get(teamId) ?? []).length, recent: { ...(await recentOf(teamId)) } }
     activities.set(teamId, activity)
-    const changed = !before || before.error !== error || JSON.stringify([before.convs, before.threads]) !== JSON.stringify([convs, threads])
+    const changed =
+      !before || before.error !== error || JSON.stringify([before.convs, before.threads, before.recent]) !== JSON.stringify([convs, threads, activity.recent])
     if (changed) orca.panels.post('activity.changed', { activity, totals: totals() })
     return alerts
   }
@@ -1039,6 +1071,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       await refreshReadMarks(teamId, key, hits, state)
       if (!(await alive())) return dropIfGone(teamId)
       lastHits.set(teamId, hits)
+      await noteRecent(teamId, hits.map((h) => [h.channel, h.ts]))
       if (!state.baselined) {
         Object.assign(state, baseline(hits, state, readMarks(teamId), selfOf(teamId, await list())))
         await saveState(teamId)

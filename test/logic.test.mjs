@@ -285,3 +285,16 @@ test('standsAlone: a link label must be whole words', () => {
   assert.equal(L.standsAlone('see @', 'doc', ''), false)
   assert.equal(L.standsAlone('', 'doc', ''), true)
 })
+
+test('sections: most recent first (newest message seen, else Slack\'s changed time), then the name', () => {
+  const convs = [
+    { id: 'C1', kind: 'channel', name: 'alpha', userId: null, updated: 100 },
+    { id: 'C2', kind: 'channel', name: 'beta', userId: null, updated: 50 },
+    { id: 'C3', kind: 'channel', name: 'gamma', userId: null },
+    { id: 'D1', kind: 'dm', name: '', userId: 'U2', updated: 10 },
+    { id: 'D3', kind: 'dm', name: '', userId: 'U3' }
+  ]
+  const out = L.sections(ctx, convs, '', { C2: '200.000001', D3: '300.000001' })
+  assert.deepEqual(out.channels.map((x) => x.conv.id), ['C2', 'C1', 'C3'])
+  assert.deepEqual(out.dms.map((x) => x.conv.id), ['D3', 'D1'])
+})

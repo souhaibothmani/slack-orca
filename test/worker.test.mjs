@@ -791,3 +791,15 @@ test('workspace logo: only with team:read, fetched without the token, asked agai
   await ask('ws.disconnect', { teamId: 'T1' })
   assert.equal(storage.has('teamicon.T1'), false)
 })
+
+test('recent: the newest message seen per conversation, from the search and from opened chats, kept', async () => {
+  const { ask, tick, storage } = fakeOrca()
+  await ask('ws.connect', { token: 'xoxp-acme' })
+  slackState.matches = [{ channel: { id: 'C1' }, ts: '900.000001', user: 'U2', text: 'x' }, { channel: { id: 'C1' }, ts: '800.000001', user: 'U2', text: 'y' }]
+  await tick()
+  assert.deepEqual((await ask('activity.get', { teamId: 'T1' })).activity.recent, { C1: '900.000001' })
+  await ask('history.load', { teamId: 'T1', channel: 'G1' })
+  assert.equal(storage.get('recent.T1').G1, '3.000003', 'an opened chat counts too')
+  await ask('ws.disconnect', { teamId: 'T1' })
+  assert.equal(storage.has('recent.T1'), false)
+})

@@ -55,7 +55,9 @@ const activity = {
   T1: {
     teamId: 'T1', checkedAt: Date.now(), error: null, scanned: 143,
     convs: [item('C2', 2, true, 19, 'U4', 'Thanks! :tada:'), item('D2', 1, true, 25, 'U3', 'Can you look at the <https://x.io|budget>?'), item('C1', 4, false, 50, 'U2', 'Lunch at 1?')],
-    threads: [item('C2', 1, false, 30, 'U2', 'Fine for me', ts(40))]
+    threads: [item('C2', 1, false, 30, 'U2', 'Fine for me', ts(40))],
+    // Newest first in the sidebar: web-dev, then general; Sofia, then Pat, then the rest by name.
+    recent: { C2: ts(19), C1: ts(50), D2: ts(25) }
   }
 }
 const totals = { T1: { unread: 4, mentions: 2 }, T2: { unread: 1, mentions: 0 } }

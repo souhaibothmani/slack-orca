@@ -83,6 +83,8 @@ export type Conv = {
   name: string
   /** DMs only: the other person. */
   userId: string | null
+  /** When Slack last changed it (seconds), for an order when no recent message is known. */
+  updated?: number
 }
 
 export type SlackUser = {
@@ -141,6 +143,8 @@ export type Activity = {
   threads: ActivityItem[]
   /** How many messages the last search looked at (0 = the search finds nothing). */
   scanned: number
+  /** The newest message seen per conversation, kept across starts: the sidebar's order. */
+  recent: Record<string, string>
 }
 
 export type Totals = { unread: number; mentions: number }

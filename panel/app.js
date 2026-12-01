@@ -40,6 +40,8 @@ import {
 const orca = window.orca
 const NAV_KEY = 'slack.nav'
 const FOLD_KEY = 'slack.collapsed'
+/** Direct messages listed before "Show more". */
+const DMS_SHOWN = 15
 /**
  * Files go to the worker in pieces of this many bytes (a multiple of 3, so base64 parts join).
  * Orca caps a panel request at 66,560 bytes ("message too large"): 45 KiB is 61,440 in base64.
@@ -173,6 +175,8 @@ const S = {
   linkFor: null,
   /** Workspace logos: teamId -> data: URL (only when the token has team:read). */
   teamIcons: {},
+  /** "Show N more" under Direct messages is open. */
+  allDms: false,
   menu: false,
   pending: 0,
   error: null,
@@ -1899,7 +1903,7 @@ function homeScreen() {
   }
   const c = ctx()
   const unread = unreadByChannel()
-  const { channels, dms } = sections(c, t.convs, S.query)
+  const { channels, dms } = sections(c, t.convs, S.query, S.activity.get(S.nav.team)?.recent ?? {})
   if (S.query.trim()) {
     const found = people(c, t.convs, S.query)
     if (channels.length) body.push(h('div', { class: 'section' }, 'Channels'), channels.map((x) => convRow(x.conv, x.title, unread.get(x.conv.id))))
@@ -1922,7 +1926,16 @@ function homeScreen() {
   body.push(sectionHead('channels', 'Channels', 'hash', 0))
   if (!S.folded.channels) body.push(channels.filter((x) => !favs.has(x.conv.id)).map((x) => convRow(x.conv, x.title, unread.get(x.conv.id))))
   body.push(sectionHead('dms', 'Direct messages', 'reply', 0))
-  if (!S.folded.dms) body.push(dms.filter((x) => !favs.has(x.conv.id)).map((x) => convRow(x.conv, x.title, unread.get(x.conv.id))))
+  if (!S.folded.dms) {
+    // As Slack: the most recent DMs, the rest one click away.
+    const list = dms.filter((x) => !favs.has(x.conv.id))
+    const shown = S.allDms ? list : list.slice(0, DMS_SHOWN)
+    body.push(shown.map((x) => convRow(x.conv, x.title, unread.get(x.conv.id))))
+    if (list.length > DMS_SHOWN)
+      body.push(
+        h('button', { class: 'more-dms', onclick: () => ((S.allDms = !S.allDms), render()) }, S.allDms ? 'Show fewer' : `Show ${list.length - DMS_SHOWN} more`)
+      )
+  }
   return page(head, body, homeFoot())
 }
 
