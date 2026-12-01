@@ -1821,3 +1821,78 @@ img.ws-logo {
   background: var(--mention-me);
   color: var(--mention-me-fg);
 }
+
+/* ---------- quotes in the box ---------- */
+
+.compose-field.rich blockquote {
+  margin: 2px 0;
+  padding-left: 10px;
+  border-left: 3px solid color-mix(in srgb, var(--muted) 60%, transparent);
+  color: color-mix(in srgb, var(--fg) 85%, transparent);
+}
+
+/* ---------- "Also send to" ---------- */
+
+.also {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 8px 3px 6px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  color: var(--muted);
+  font-size: 12px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.also:hover {
+  border-color: color-mix(in srgb, var(--fg) 30%, var(--line));
+  color: var(--fg);
+}
+
+.also.on {
+  border-color: var(--mention-fg);
+  background: var(--mention);
+  color: var(--mention-fg);
+}
+
+.also-box {
+  position: absolute;
+  opacity: 0;
+  width: 1px;
+  height: 1px;
+  pointer-events: none;
+}
+
+.also-check {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  border: 1.5px solid currentColor;
+  border-radius: 4px;
+}
+
+.also-check svg {
+  width: 10px;
+  height: 10px;
+  stroke-width: 3;
+  opacity: 0;
+}
+
+.also.on .also-check {
+  border-color: var(--mention-fg);
+  background: var(--mention-fg);
+  color: var(--bg);
+}
+
+.also.on .also-check svg {
+  opacity: 1;
+}
+
+.also:focus-within {
+  outline: 2px solid var(--primary);
+  outline-offset: 1px;
+}

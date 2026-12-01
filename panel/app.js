@@ -30,7 +30,7 @@ import {
   toggleReaction,
   userLabel
 } from './logic.js'
-import { buildRich, caretText, caretToEnd, insertChip, insertLink, insertPlain, serializeRich, toggleCode } from './rich.js'
+import { appendQuote, buildRich, caretText, caretToEnd, insertChip, insertLink, insertPlain, leaveQuote, serializeRich, toggleCode, toggleQuote, wholeWords } from './rich.js'
 
 const orca = window.orca
 // Formats as <b>, <i>, <strike> tags, which the box turns into Slack text, not as CSS styles.
@@ -88,6 +88,8 @@ const ICONS = {
   clip: '<path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/>',
   smile: '<circle cx="12" cy="12" r="10"/><path d="M8 14s1.5 2 4 2 4-2 4-2"/><path d="M9 9h.01"/><path d="M15 9h.01"/>',
   right: '<path d="m9 18 6-6-6-6"/>',
+  quote:
+    '<path d="M16 3a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2 1 1 0 0 1 1 1v1a2 2 0 0 1-2 2 1 1 0 0 0-1 1v2a1 1 0 0 0 1 1 6 6 0 0 0 6-6V5a2 2 0 0 0-2-2z"/><path d="M5 3a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2 1 1 0 0 1 1 1v1a2 2 0 0 1-2 2 1 1 0 0 0-1 1v2a1 1 0 0 0 1 1 6 6 0 0 0 6-6V5a2 2 0 0 0-2-2z"/>',
   bold: '<path d="M6 12h9a4 4 0 0 1 0 8H7a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h7a4 4 0 0 1 0 8"/>',
   italic: '<line x1="19" x2="10" y1="4" y2="4"/><line x1="14" x2="5" y1="20" y2="20"/><line x1="15" x2="9" y1="4" y2="20"/>',
   strike: '<path d="M16 4H9a3 3 0 0 0-2.83 4"/><path d="M14 12a4 4 0 0 1 0 8H6"/><line x1="4" x2="20" y1="12" y2="12"/>',
@@ -829,6 +831,16 @@ function loadThumb(url) {
     .finally(() => render())
 }
 
+/** The message, as a quote, into the box of this chat or thread, with the caret under it. */
+function quoteMessage(m) {
+  const field = 'compose:' + draftKey()
+  const el = fieldEl(field)
+  if (!el) return
+  appendQuote(el, m.text, ctx())
+  syncField(field)
+  render()
+}
+
 function startEdit(m) {
   // The box is built from the message's Slack text, formats and mentions included.
   S.editing = { ts: m.ts, text: m.text }
@@ -884,8 +896,11 @@ function updatePick(el, field) {
     return
   }
   const items = suggest(ctx(), t.convs, at.trigger, at.query)
+  const before = S.pick
   S.pick = items.length ? { field, items, index: 0, node: c.node, start: at.start } : null
-  render()
+  // Redraw only when the list changed: a redraw on every key would end an IME composition.
+  const same = (a, b) => a && b && a.field === b.field && a.items.map((x) => x.key).join() === b.items.map((x) => x.key).join()
+  if (!same(before, S.pick)) render()
 }
 
 /** The picked person or channel becomes a pill in the box, sent as its Slack token. */
@@ -1365,6 +1380,7 @@ function message(m, prev, { inThread = false } = {}) {
     { class: 'actions' },
     iconButton('smile', 'Add reaction', (e) => openEmoji(e, m)),
     !inThread ? iconButton('reply', 'Reply in thread', () => openThread(m.threadTs ?? m.ts)) : null,
+    iconButton('quote', 'Quote in your reply', () => quoteMessage(m)),
     mine && !m.truncated ? iconButton('edit', 'Edit', () => startEdit(m)) : null,
     mine ? iconButton('trash', 'Delete', () => ((S.confirmDelete = m.ts), (S.editing = null), render()), { cls: 'danger' }) : null,
     iconButton('link', m.threadTs === m.ts && m.replyCount ? 'Copy link to thread' : 'Copy link', () => copyLink(archiveUrl(ws()?.url, S.conv?.channel, m.ts, m.threadTs))),
@@ -1450,7 +1466,9 @@ function applyMark(field, kind) {
   const el = fieldEl(field)
   if (!el) return
   el.focus()
+  if (kind !== 'quote') wholeWords(el)
   if (kind === 'code') toggleCode(el)
+  else if (kind === 'quote') toggleQuote(el)
   else document.execCommand(COMMANDS[kind])
   syncField(field)
   render()
@@ -1513,7 +1531,8 @@ function cancelLink() {
 function formatKey(e, field) {
   if (e.key === 'Enter' && (e.altKey || e.shiftKey) && !e.isComposing) {
     e.preventDefault()
-    document.execCommand('insertLineBreak')
+    const el = fieldEl(field)
+    if (!(el && leaveQuote(el))) document.execCommand('insertLineBreak')
     syncField(field)
     return true
   }
@@ -1534,6 +1553,25 @@ function formatKey(e, field) {
   return false
 }
 
+let dragFrom = null
+
+/**
+ * Typing in a box: its Slack text goes to the draft, the picker follows, and the Send or Save
+ * button follows too, without redrawing the panel.
+ */
+function typed(el, key) {
+  syncField(key)
+  updatePick(el, key)
+  const has = Boolean(holder(key)?.text.trim())
+  if (key === 'edit') {
+    const save = el.closest('.editing')?.querySelector('.edit-actions .btn.primary')
+    if (save) save.disabled = busy() || !has
+  } else {
+    const sendBtn = el.closest('.compose-wrap')?.querySelector('.send')
+    if (sendBtn) sendBtn.disabled = S.sending || (!has && !attached(key.slice('compose:'.length)).length)
+  }
+}
+
 /**
  * The rich box: shows formats as they will look in Slack and holds the draft as Slack text.
  * Paste and drop insert plain text only; files go to `onFiles`.
@@ -1550,11 +1588,12 @@ function richField({ key, text, label, placeholder = '', onEnter, onEscape, onFi
       'data-placeholder': placeholder,
       key,
       keep: true,
-      oninput: (e) => {
-        syncField(key)
-        updatePick(e.currentTarget, key)
-        render()
-      },
+      // While an IME composes (Japanese, Chinese, dead keys) nothing runs: compositionend does it.
+      oninput: (e) => !e.isComposing && typed(e.currentTarget, key),
+      oncompositionend: (e) => typed(e.currentTarget, key),
+      // A drag inside the box moves its own text, as the browser does; outside text comes as plain.
+      ondragstart: () => (dragFrom = key),
+      ondragend: () => (dragFrom = null),
       onkeydown: (e) => {
         if (pickKey(e, key) || formatKey(e, key)) return
         if (e.key === 'Escape' && onEscape) onEscape()
@@ -1573,7 +1612,7 @@ function richField({ key, text, label, placeholder = '', onEnter, onEscape, onFi
         insertPlain(e.clipboardData?.getData('text/plain') ?? '')
       },
       ondrop: (e) => {
-        if (hasFiles(e)) return
+        if (hasFiles(e) || dragFrom === key) return
         e.preventDefault()
         const dropped = e.dataTransfer?.getData('text/plain')
         if (!dropped) return
@@ -1602,6 +1641,7 @@ function formatBar(field) {
     tool('italic', 'Italic (Cmd+I)', () => applyMark(field, 'italic')),
     tool('strike', 'Strikethrough (Cmd+Shift+X)', () => applyMark(field, 'strike')),
     tool('code', 'Code (Cmd+Shift+C)', () => applyMark(field, 'code')),
+    tool('quote', 'Quote', () => applyMark(field, 'quote')),
     h('span', { class: 'fmt-sep' }),
     tool('link', 'Link (Cmd+Shift+U)', () => startLink(field)),
     S.linkFor?.field === field
@@ -1677,7 +1717,7 @@ function composer(placeholder, extra) {
         icon('send', S.sending ? 'spin' : '')
       )
     ),
-    h('div', { class: 'hint' }, extra ?? null, h('span', { class: 'grow' }), S.sending && files.length ? 'Uploading…' : 'Shift+Enter or Option+Enter for a new line')
+    h('div', { class: 'hint' }, extra ?? null, h('span', { class: 'grow' }), S.sending && files.length ? 'Uploading…' : 'Shift+Enter: new line')
   )
 }
 
@@ -2059,9 +2099,10 @@ function threadScreen() {
   }
   const broadcast = h(
     'label',
-    { class: 'also' },
-    h('input', { type: 'checkbox', checked: d.broadcast, onchange: (e) => (d.broadcast = e.target.checked) }),
-    `Also send to ${where}`
+    { class: `also${d.broadcast ? ' on' : ''}` },
+    h('input', { type: 'checkbox', class: 'also-box', checked: d.broadcast, onchange: (e) => ((d.broadcast = e.target.checked), render()) }),
+    h('span', { class: 'also-check', 'aria-hidden': 'true' }, icon('check')),
+    h('span', {}, `Also send to ${where}`)
   )
   return page(head, body, composer('Reply…', broadcast), 'messages')
 }

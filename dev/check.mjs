@@ -350,6 +350,33 @@ await page.waitForTimeout(300)
 const formatted = (await get('__sent')).at(-1)
 if (!/^make (\*_this_\*|_\*this\*_) bold\nnext line, see <https:\/\/acme\.io\/doc\|doc>$/.test(formatted?.text ?? '')) fail('formatted message sent: ' + JSON.stringify(formatted?.text))
 
+// Bold on half a word takes the whole word (Slack shows marks only on whole words).
+await page.fill(compose, 'foobar baz')
+await select(0, 3)
+await page.click('[aria-label="Bold (Cmd+B)"]')
+if (!(await composeHtml()).includes('<b>foobar</b>')) fail('bold on part of a word: ' + (await composeHtml()))
+// An empty code span sends no hidden character.
+await page.fill(compose, '')
+await page.click(compose)
+await page.keyboard.press('ControlOrMeta+Shift+c')
+await page.keyboard.type('npm run build')
+await page.keyboard.press('Enter')
+await page.waitForTimeout(300)
+const code = (await get('__sent')).at(-1)?.text ?? ''
+if (code.includes('\u200b') || !code.includes('npm run build')) fail('code span sent: ' + JSON.stringify(code))
+
+// Quote a message in your reply: it comes in as a quote, the reply goes under it.
+const msgToQuote = page.locator('.msg', { hasText: 'Can we move the review' })
+await msgToQuote.hover()
+await msgToQuote.locator('[aria-label="Quote in your reply"]').click()
+if (!(await composeHtml()).includes('<blockquote>')) fail('quote not in the box: ' + (await composeHtml()))
+await page.keyboard.type('Yes, 3pm works')
+await snap('7e-quote')
+await page.keyboard.press('Enter')
+await page.waitForTimeout(300)
+const quoted = (await get('__sent')).at(-1)?.text ?? ''
+if (quoted !== '&gt; Can we move the review to 3pm? <!here>\nYes, 3pm works') fail('quote reply sent: ' + JSON.stringify(quoted))
+
 // Pasted text is plain text, never HTML.
 await page.click(compose)
 await page.evaluate(() => {
@@ -399,7 +426,7 @@ await page.waitForSelector('text=Ok, moved.')
 await page.click(compose)
 await page.keyboard.type('Thanks @sof')
 await page.keyboard.press('Enter')
-await page.click('.also input')
+await page.click('.also')
 await page.click(compose)
 await page.keyboard.press('End')
 await page.keyboard.press('Enter')

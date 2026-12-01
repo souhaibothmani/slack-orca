@@ -30,7 +30,8 @@ function inlineNodes(nodes) {
     } else if (n.t === 'link') {
       const url = cleanUrl(n.url)
       if (!url) {
-        out.push(document.createTextNode(n.label))
+        // A link the box cannot edit (tel:, slack://): kept whole, as a pill sent back unchanged.
+        out.push(chipNode(n.label, `<${escapeSlack(n.url)}|${escapeSlack(n.label)}>`, false))
         continue
       }
       const a = document.createElement('a')
@@ -48,7 +49,8 @@ function inlineNodes(nodes) {
 /** Slack text (a draft, or a message to edit) as the box's content. */
 export function buildRich(text, ctx) {
   const out = []
-  const line = () => out.length && out.push(document.createElement('br'))
+  // A new line after text; a quote is its own block, so nothing is needed around it.
+  const line = () => out.length && out[out.length - 1].nodeName !== 'BLOCKQUOTE' && out.push(document.createElement('br'))
   for (const b of parse(text, ctx)) {
     if (b.t === 'pre') {
       line()
@@ -60,9 +62,18 @@ export function buildRich(text, ctx) {
       out.push(document.createElement('br'), document.createTextNode('```'))
       continue
     }
+    if (b.t === 'quote') {
+      // Shown with the grey bar, as Slack shows it; sent back as "> " lines.
+      const quote = document.createElement('blockquote')
+      b.lines.forEach((l, i) => {
+        if (i) quote.append(document.createElement('br'))
+        quote.append(...inlineNodes(l))
+      })
+      out.push(quote)
+      continue
+    }
     for (const l of b.lines) {
       line()
-      if (b.t === 'quote') out.push(document.createTextNode('> '))
       out.push(...inlineNodes(l))
     }
   }
@@ -87,32 +98,100 @@ function styleMarks(el) {
 }
 
 function ser(node, open) {
-  if (node.nodeType === 3) return escapeSlack(node.data.replace(/ /g, ' ').replace(/​/g, ''))
+  if (node.nodeType === 3) return escapeSlack(node.data.replace(/\u00a0/g, ' ').replace(/\u200b/g, ''))
   if (node.nodeType !== 1) return ''
   const el = node
   if (el.dataset?.token) return el.dataset.token
   const tag = el.tagName.toLowerCase()
   if (tag === 'br') return '\n'
-  if (tag === 'code') return wrap('`', escapeSlack(el.textContent.replace(/ /g, ' ')))
+  if (tag === 'code') return wrap('`', escapeSlack(el.textContent.replace(/\u00a0/g, ' ').replace(/\u200b/g, '')))
   if (tag === 'a') {
     const url = cleanUrl(el.getAttribute('href'))
-    const label = el.textContent.replace(/ /g, ' ')
+    const label = el.textContent.replace(/\u00a0/g, ' ').replace(/\u200b/g, '')
     return url ? `<${url}|${escapeSlack(label || url)}>` : escapeSlack(label)
   }
-  const marks = [MARK[tag], ...styleMarks(el)].filter((m) => m && !open.has(m))
+  const marks = [...new Set([MARK[tag], ...styleMarks(el)])].filter((m) => m && !open.has(m))
   const inner = [...el.childNodes].map((c) => ser(c, new Set([...open, ...marks]))).join('')
   let out = marks.reduce((acc, m) => wrap(m, acc), inner)
-  // A block (Chrome makes a <div> per line in some cases) starts a new line.
-  if ((tag === 'div' || tag === 'p') && el.previousSibling) out = '\n' + out
+  if (tag === 'blockquote')
+    out = out
+      .replace(/\n$/, '')
+      .split('\n')
+      .map((l) => '&gt; ' + l)
+      .join('\n')
+  // A block (a quote, or the <div> Chrome makes per line) stands on its own lines: marked here,
+  // turned into exactly one line break at each edge by serializeRich.
+  if (tag === 'div' || tag === 'p' || tag === 'blockquote') out = BLOCK + out + BLOCK
   return out
 }
+
+const BLOCK = '\u0001'
 
 /** The box's content as Slack text, ready to send. */
 export function serializeRich(el) {
   return [...el.childNodes]
     .map((c) => ser(c, new Set()))
     .join('')
+    .replace(/\u200b/g, '')
+    .replace(/^\u0001+|\u0001+$/g, '')
+    .replace(/\n?\u0001+\n?/g, '\n')
     .replace(/\n$/, '')
+}
+
+/** Quote on the current paragraph, or off when the caret is in a quote. */
+export function toggleQuote(el) {
+  const sel = document.getSelection()
+  const at = sel?.rangeCount ? sel.getRangeAt(0).startContainer : null
+  const inside = (at?.nodeType === 3 ? at.parentElement : at)?.closest('blockquote')
+  document.execCommand('formatBlock', false, inside && el.contains(inside) ? 'div' : 'blockquote')
+}
+
+/**
+ * Shift/Option+Enter on an empty last line of a quote leaves the quote, as in Slack. Answers true
+ * when it did.
+ */
+export function leaveQuote(el) {
+  const sel = document.getSelection()
+  if (!sel?.rangeCount || !sel.isCollapsed) return false
+  const r = sel.getRangeAt(0)
+  const quote = (r.startContainer.nodeType === 3 ? r.startContainer.parentElement : r.startContainer)?.closest('blockquote')
+  if (!quote || !el.contains(quote)) return false
+  const tail = document.createRange()
+  tail.setStart(r.startContainer, r.startOffset)
+  tail.setEnd(quote, quote.childNodes.length)
+  if (tail.toString().trim() !== '') return false
+  const last = quote.lastChild
+  const prevLineEmpty = last?.nodeName === 'BR' && (!last.previousSibling || last.previousSibling.nodeName === 'BR')
+  if (!prevLineEmpty && quote.textContent.trim() !== '') return false
+  if (last?.nodeName === 'BR') last.remove()
+  const line = document.createElement('div')
+  line.append(document.createElement('br'))
+  quote.after(line)
+  const into = document.createRange()
+  into.setStart(line, 0)
+  into.collapse(true)
+  sel.removeAllRanges()
+  sel.addRange(into)
+  return true
+}
+
+/** Puts `slackText` as a quote at the end of the box, with an empty line under it for the reply. */
+export function appendQuote(el, slackText, ctx) {
+  const quoted = String(slackText)
+    .split('\n')
+    .map((l) => '&gt; ' + l)
+    .join('\n')
+  const nodes = buildRich(quoted, ctx)
+  const line = document.createElement('div')
+  line.append(document.createElement('br'))
+  el.append(...nodes, line)
+  el.focus()
+  const into = document.createRange()
+  into.setStart(line, 0)
+  into.collapse(true)
+  const sel = document.getSelection()
+  sel.removeAllRanges()
+  sel.addRange(into)
 }
 
 /** The text node and offset of a collapsed caret inside `el` (not in code), for the @ / # picker. */
@@ -125,22 +204,50 @@ export function caretText(el) {
   return { node: r.startContainer, offset: r.startOffset }
 }
 
-/** Replaces `node`'s text from `start` to the caret with a mention pill and a space. */
+/** Replaces `node`'s text from `start` to the caret with a mention pill and a space; undoable. */
 export function insertChip(node, start, end, label, token) {
   const range = document.createRange()
   range.setStart(node, start)
   range.setEnd(node, end)
-  range.deleteContents()
-  const chip = chipNode(label, token, false)
-  const space = document.createTextNode(' ')
-  range.insertNode(space)
-  range.insertNode(chip)
   const sel = document.getSelection()
-  const after = document.createRange()
-  after.setStart(space, 1)
-  after.collapse(true)
   sel.removeAllRanges()
-  sel.addRange(after)
+  sel.addRange(range)
+  const html = `<span class="mention chip" contenteditable="false" data-token="${esc(token)}">${esc(label)}</span>&nbsp;`
+  if (!document.execCommand('insertHTML', false, html)) {
+    range.deleteContents()
+    const space = document.createTextNode('\u00a0')
+    range.insertNode(space)
+    range.insertNode(chipNode(label, token, false))
+    const after = document.createRange()
+    after.setStart(space, 1)
+    after.collapse(true)
+    sel.removeAllRanges()
+    sel.addRange(after)
+  }
+}
+
+/**
+ * A selection that starts or ends inside a word grows to the whole word: Slack shows *bold* only
+ * on whole words, so the box must not show what Slack will not.
+ */
+export function wholeWords(el) {
+  const sel = document.getSelection()
+  if (!sel?.rangeCount || sel.isCollapsed) return
+  const r = sel.getRangeAt(0)
+  if (!el.contains(r.commonAncestorContainer)) return
+  const word = /[\p{L}\p{N}_]/u
+  if (r.startContainer.nodeType === 3) {
+    let i = r.startOffset
+    while (i > 0 && word.test(r.startContainer.data[i - 1])) i--
+    r.setStart(r.startContainer, i)
+  }
+  if (r.endContainer.nodeType === 3) {
+    let i = r.endOffset
+    while (i < r.endContainer.data.length && word.test(r.endContainer.data[i])) i++
+    r.setEnd(r.endContainer, i)
+  }
+  sel.removeAllRanges()
+  sel.addRange(r)
 }
 
 /** Inserts plain text at the caret, undoable. */
@@ -170,7 +277,7 @@ export function toggleCode(el) {
     return
   }
   const text = r.toString()
-  document.execCommand('insertHTML', false, `<code>${esc(text || '​')}</code>${text ? '' : ''}`)
+  document.execCommand('insertHTML', false, `<code>${esc(text || '\u200b')}</code>`)
 }
 
 /** A link on the saved selection, or the URL itself as the link when nothing is selected. */
