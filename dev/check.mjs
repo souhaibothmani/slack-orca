@@ -159,8 +159,11 @@ if (gap > 5) fail('conversation did not open at the bottom: ' + gap)
 if (!(await get('__read')).includes('C2')) fail('conversation not marked read')
 
 // Who reacted shows on hover; every standard emoji in the text is drawn.
-const tip = await page.getAttribute('.reaction.mine', 'title')
-if (tip !== 'Sam and Robin Vale reacted with :+1:'.replace('Sam', 'you')) fail('reaction tooltip: ' + tip)
+await page.hover('.reaction.mine')
+const tip = await page.locator('.reaction.mine .tip').textContent()
+if (!(await page.isVisible('.reaction.mine .tip'))) fail('who-reacted tooltip not shown on hover')
+if (!tip.endsWith('you and Robin Vale reacted with :+1:')) fail('reaction tooltip: ' + tip)
+await snap('4d-who-reacted')
 const thanks = await page.locator('.msg', { hasText: 'Thanks!' }).locator('.text').textContent()
 if (!thanks.includes('✈️') || !thanks.includes('👋🏼')) fail('emoji in text: ' + thanks)
 

@@ -1126,10 +1126,12 @@ function reactions(m) {
     m.reactions.map((r) =>
       h(
         'button',
-        { class: `reaction${r.mine ? ' mine' : ''}`, title: whoReacted(ctx(), r), 'aria-label': whoReacted(ctx(), r), onclick: () => react(m, r.name) },
+        { class: `reaction${r.mine ? ' mine' : ''}`, 'aria-label': whoReacted(ctx(), r), onclick: () => react(m, r.name) },
         emoji(r.name) ?? `:${r.name}:`,
         ' ',
-        String(r.count)
+        String(r.count),
+        // Drawn by the panel: Orca's frame does not show the browser's own title tooltips.
+        h('span', { class: 'tip', role: 'tooltip' }, h('span', { class: 'tip-emoji' }, emoji(r.name) ?? `:${r.name}:`), whoReacted(ctx(), r))
       )
     ),
     h('button', { class: 'reaction add', title: 'Add reaction', 'aria-label': 'Add reaction', onclick: (e) => openEmoji(e, m) }, icon('smile'))

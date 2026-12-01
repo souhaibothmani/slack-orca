@@ -1652,3 +1652,47 @@ body.dragging .drop-zone {
 .msg.pending {
   opacity: 0.55;
 }
+
+/* ---------- who reacted: a tooltip the panel draws itself ---------- */
+
+.reaction {
+  position: relative;
+}
+
+.reaction .tip {
+  position: absolute;
+  bottom: calc(100% + 6px);
+  left: 0;
+  z-index: 30;
+  display: none;
+  width: max-content;
+  max-width: 240px;
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--popover);
+  box-shadow: 0 4px 14px rgb(0 0 0 / 0.35);
+  color: var(--fg);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.35;
+  text-align: center;
+  white-space: normal;
+  pointer-events: none;
+}
+
+.reaction:hover .tip,
+.reaction:focus-visible .tip {
+  display: block;
+}
+
+.tip-emoji {
+  display: block;
+  margin-bottom: 2px;
+  font-size: 22px;
+}
+
+/* While a reaction's tooltip shows, the message actions step aside. */
+.msg:has(.reaction:hover) .actions {
+  display: none;
+}
