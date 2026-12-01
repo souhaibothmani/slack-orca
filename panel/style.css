@@ -1996,3 +1996,7 @@ img.ws-logo {
 .flash.on {
   display: block;
 }
+
+.modal-error {
+  margin: 0 0 8px;
+}

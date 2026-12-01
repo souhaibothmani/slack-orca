@@ -838,7 +838,10 @@ function loadThumb(url) {
 
 // ---------- forward a message ----------
 
-function openForward(m) {
+let forwardOpener = null
+
+function openForward(m, opener) {
+  forwardOpener = opener ?? null
   S.forward = { m, channel: S.conv?.channel ?? S.nav.channel, query: '', target: null, comment: '', sending: false }
   render()
   fieldEl('fwd-q')?.focus()
@@ -847,6 +850,10 @@ function openForward(m) {
 function closeForward() {
   S.forward = null
   render()
+  // Focus back where it came from; the hover actions are gone, so the message box takes it then.
+  if (forwardOpener?.isConnected) forwardOpener.focus()
+  else fieldEl('compose:' + draftKey())?.focus()
+  forwardOpener = null
 }
 
 /** Where it can go: conversations (most recent first) and people without a DM, matching the search. */
@@ -874,7 +881,7 @@ async function sendForward() {
   if (S.forward !== f) return
   f.sending = false
   if (!answer) return render()
-  S.forward = null
+  closeForward()
   S.forwarded = { channel: answer.channel, title: f.target.title }
   if (f.target.kind === 'user' && !team()?.convs.some((x) => x.id === answer.channel)) {
     const now = S.teams.get(teamId)
@@ -977,6 +984,8 @@ function forwardModal() {
         oninput: (e) => (f.comment = e.target.value),
         onkeydown: (e) => e.key === 'Enter' && !e.shiftKey && !e.altKey && !e.isComposing && (e.preventDefault(), sendForward())
       }),
+      // Errors show here: the page's banner sits behind the window.
+      S.error ? h('div', { class: 'banner error modal-error' }, icon('alert'), h('div', { class: 'msg' }, S.error)) : null,
       h(
         'div',
         { class: 'modal-actions' },
@@ -1175,6 +1184,9 @@ function showFlash(anchor, text) {
   const left = Math.min(Math.max(4, r.left + r.width / 2 - f.width / 2), window.innerWidth - f.width - 4)
   flash.style.top = `${top}px`
   flash.style.left = `${left}px`
+  // Emptied and set again in the next frame, so a screen reader announces a repeated "Copied".
+  flash.textContent = ''
+  requestAnimationFrame(() => (flash.textContent = text))
   clearTimeout(flashTimer)
   flashTimer = setTimeout(() => flash.classList.remove('on'), 3000)
 }
@@ -1555,7 +1567,7 @@ function message(m, prev, { inThread = false } = {}) {
     iconButton('smile', 'Add reaction', (e) => openEmoji(e, m)),
     !inThread ? iconButton('reply', 'Reply in thread', () => openThread(m.threadTs ?? m.ts)) : null,
     iconButton('quote', 'Quote in your reply', () => quoteMessage(m)),
-    iconButton('forward', 'Forward', () => openForward(m)),
+    iconButton('forward', 'Forward', (e) => openForward(m, e.currentTarget)),
     mine && !m.truncated ? iconButton('edit', 'Edit', () => startEdit(m)) : null,
     mine ? iconButton('trash', 'Delete', () => ((S.confirmDelete = m.ts), (S.editing = null), render()), { cls: 'danger' }) : null,
     iconButton('link', m.threadTs === m.ts && m.replyCount ? 'Copy link to thread' : 'Copy link', (e) => copyLink(archiveUrl(ws()?.url, S.conv?.channel, m.ts, m.threadTs), e.currentTarget)),
