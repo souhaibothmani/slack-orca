@@ -2,7 +2,7 @@
 // node --experimental-strip-types --test test/
 import assert from 'node:assert/strict'
 import { beforeEach, test } from 'node:test'
-import activate, { SCOPES } from '../src/worker.ts'
+import activate, { SCOPES, baseline, compute, emptyState, plainLine, sinceDay, toHit } from '../src/worker.ts'
 
 const ALL_SCOPES = SCOPES.join(',')
 let calls
@@ -13,8 +13,15 @@ function fakeSlack() {
   calls = []
   scopes = ALL_SCOPES
   slackState = { posted: [] }
-  globalThis.fetch = async (url, init) => {
-    const method = String(url).replace('https://slack.com/api/', '')
+  globalThis.fetch = async (url, init = {}) => {
+    const href = String(url)
+    if (href.startsWith('https://files.slack.com/')) {
+      calls.push({ method: 'FILE ' + (init.method ?? 'GET'), url: href, auth: init.headers?.Authorization, size: init.body?.length })
+      if (href.includes('/upload/')) return new Response('OK', { status: 200 })
+      if (href.includes('huge')) return new Response(new Uint8Array(2_000_000), { status: 200, headers: { 'content-type': 'image/png' } })
+      return new Response(new Uint8Array([137, 80, 78, 71]), { status: 200, headers: { 'content-type': 'image/png' } })
+    }
+    const method = href.replace('https://slack.com/api/', '')
     const params = Object.fromEntries(new URLSearchParams(String(init.body)))
     const auth = init.headers.Authorization
     calls.push({ method, params, auth })
@@ -48,7 +55,7 @@ function fakeSlack() {
         messages: [
           { ts: '3.000003', user: 'U7', text: 'hey <@U404>', reactions: [{ name: '+1', count: 2, users: ['U1', 'U2'] }] },
           { ts: '2.000002', subtype: 'bot_message', username: 'GitHub', text: '', attachments: [{ fallback: 'PR merged' }] },
-          { ts: '1.000001', user: 'U2', text: 'parent', thread_ts: '1.000001', reply_count: 2, files: [{ name: 'a.pdf', permalink: 'https://x/f' }, { mode: 'tombstone' }], edited: { ts: '9' } }
+          { ts: '1.000001', user: 'U2', text: 'parent', thread_ts: '1.000001', reply_count: 2, files: [{ name: 'a.pdf', permalink: 'https://x/f' }, { mode: 'tombstone' }, { name: 'shot.png', mimetype: 'image/png', thumb_360: 'https://files.slack.com/t/shot_360.png', thumb_360_w: 360, thumb_360_h: 200 }, { name: 'ext.png', mimetype: 'image/png', is_external: true, thumb_360: 'https://files.slack.com/t/x.png' }, { name: 'odd.png', mimetype: 'image/png', thumb_360: 'https://evil.example/x.png' }], edited: { ts: '9' } }
         ]
       })
     }
@@ -58,6 +65,20 @@ function fakeSlack() {
       return json({ ok: true, ts: '5.000005', message: { ts: '5.000005', user: 'U1', text: params.text, thread_ts: params.thread_ts } })
     }
     if (method === 'chat.update') return json({ ok: true, ts: params.ts, text: params.text })
+    if (method === 'search.messages') {
+      if (slackState.searchNeedsStar && !params.query.startsWith('*')) return json({ ok: true, messages: { matches: [], paging: { pages: 1 } } })
+      return json({ ok: true, messages: { matches: slackState.matches ?? [], paging: { pages: 1 } } })
+    }
+    if (method === 'conversations.info') return json({ ok: true, channel: { id: params.channel, ...(slackState.lastRead?.[params.channel] ? { last_read: slackState.lastRead[params.channel] } : {}) } })
+    if (method === 'conversations.mark') return json({ ok: true })
+    if (method === 'conversations.open') return json({ ok: true, channel: { id: 'D77' } })
+    if (method === 'reactions.add') return json(slackState.reacted ? { ok: false, error: 'already_reacted' } : { ok: true })
+    if (method === 'reactions.remove') return json({ ok: false, error: 'no_reaction' })
+    if (method === 'files.getUploadURLExternal') return json({ ok: true, upload_url: slackState.badUploadHost ? 'https://evil.example/u' : 'https://files.slack.com/upload/v1/abc', file_id: 'F' + params.filename.length })
+    if (method === 'files.completeUploadExternal') {
+      slackState.completed = params
+      return json({ ok: true })
+    }
     if (method === 'chat.delete') return json({ ok: true })
     return json({ ok: false, error: 'unknown_method' })
   }
@@ -65,11 +86,22 @@ function fakeSlack() {
 
 function fakeOrca({ keychain = true } = {}) {
   const handlers = {}
+  const shown = []
+  // The worker starts its own 20 s search loop: capture it, tests call it by hand.
+  const timers = []
+  const realInterval = globalThis.setInterval
+  const realTimeout = globalThis.setTimeout
   const storage = new Map()
   const secrets = new Map()
   const posts = []
   const orca = {
-    host: { call: async (name) => (name === 'secrets.protection' ? { status: keychain ? 'os-keyring' : 'unavailable' } : null) },
+    host: {
+      call: async (name, params) => {
+        if (name === 'secrets.protection') return { status: keychain ? 'os-keyring' : 'unavailable' }
+        if (name === 'notifications.show') return shown.push(params), { delivered: true }
+        return null
+      }
+    },
     panels: { handle: (name, fn) => ((handlers[name] = fn), { dispose() {} }), post: (event, payload) => posts.push({ event, payload }) },
     storage: {
       get: async (k) => (storage.has(k) ? structuredClone(storage.get(k)) : null),
@@ -80,9 +112,21 @@ function fakeOrca({ keychain = true } = {}) {
     secrets: { get: async (k) => secrets.get(k) ?? null, set: async (k, v) => void secrets.set(k, v), delete: async (k) => void secrets.delete(k) },
     log: () => {}
   }
-  activate(orca)
+  globalThis.setInterval = (fn) => (timers.push(fn), 0)
+  globalThis.setTimeout = (fn) => (timers.push(fn), 0)
+  try {
+    activate(orca)
+  } finally {
+    globalThis.setInterval = realInterval
+    globalThis.setTimeout = realTimeout
+  }
   const ask = (name, input) => handlers[name](input, { panel: { id: 'p' }, signal: new AbortController().signal })
-  return { ask, storage, secrets, posts }
+  const tick = async () => {
+    for (const fn of timers) await fn()
+    // pollAll runs in the background of the timer: let it finish.
+    for (let i = 0; i < 50; i++) await new Promise((r) => realTimeout(r, 0))
+  }
+  return { ask, storage, secrets, posts, shown, tick }
 }
 
 beforeEach(fakeSlack)
@@ -142,7 +186,14 @@ test('history.load: oldest first, bots, files, reactions, unknown people resolve
   assert.deepEqual(page.messages.map((m) => m.ts), ['1.000001', '2.000002', '3.000003'])
   assert.equal(page.hasMore, true)
   const [parent, bot, last] = page.messages
-  assert.deepEqual(parent.files, [{ name: 'a.pdf', url: 'https://x/f' }, { name: 'Deleted file', url: null }])
+  assert.deepEqual(parent.files, [
+    { name: 'a.pdf', url: 'https://x/f', thumb: null, width: 0, height: 0 },
+    { name: 'File eliminato', url: null, thumb: null, width: 0, height: 0 },
+    { name: 'shot.png', url: null, thumb: 'https://files.slack.com/t/shot_360.png', width: 360, height: 200 },
+    // External files and thumbnails off Slack's file host are never fetched with the token.
+    { name: 'ext.png', url: null, thumb: null, width: 0, height: 0 },
+    { name: 'odd.png', url: null, thumb: null, width: 0, height: 0 }
+  ])
   assert.equal(parent.replyCount, 2)
   assert.equal(parent.edited, true)
   assert.equal(bot.botName, 'GitHub')
@@ -218,4 +269,144 @@ test('a team load that started before a disconnect does not come back into the c
   const loading = ask('team.load', { teamId: 'T1' })
   await ask('ws.disconnect', { teamId: 'T1' })
   await assert.rejects(loading, (e) => e.code === 'conflict' || e.code === 'not_permitted')
+})
+
+// ---------- v0.2 ----------
+
+const hit = (channel, ts, user, text = 'hi', thread) => ({ channel, ts, threadTs: thread ?? null, user, botName: user ? null : 'bot', text })
+
+test('toHit: thread from the permalink, bots, bad rows dropped', () => {
+  assert.deepEqual(toHit({ channel: { id: 'C1' }, ts: '2.000002', user: 'U2', text: 'r', permalink: 'https://x.slack.com/archives/C1/p2000002?thread_ts=1.000001&cid=C1' }), hit('C1', '2.000002', 'U2', 'r', '1.000001'))
+  assert.equal(toHit({ channel: { id: 'C1' }, ts: '3.000003', user: '', username: 'GitHub', text: 'x' }).botName, 'GitHub')
+  assert.equal(toHit({ channel: {}, ts: '1.0' }), null)
+})
+
+test('compute: unread after both marks, threads only when you are in them, mentions alert once', () => {
+  const kinds = new Map([['C1', 'channel'], ['D1', 'dm'], ['C2', 'channel']])
+  const hits = [
+    hit('C1', '10.000001', 'U2', 'old'),
+    hit('C1', '12.000001', 'U2', 'new <@U1>'),
+    hit('C1', '13.000001', 'U3', 'newer'),
+    hit('C1', '14.000001', 'U1', 'mine'),
+    hit('D1', '11.000001', 'U2', 'dm'),
+    hit('C2', '20.000001', 'U2', 'reply to me', '5.000001'),
+    hit('C2', '19.000001', 'U1', 'my reply', '5.000001'),
+    hit('C2', '21.000001', 'U2', 'other thread', '6.000001'),
+    hit('C9', '30.000001', 'U2', 'not a member')
+  ]
+  const state = { ...emptyState(), seen: { C1: '11.000001' }, baselined: true }
+  const out = compute(hits, state, 'U1', kinds, { D1: '10.000001' })
+  assert.deepEqual(out.convs.map((x) => [x.channel, x.count, x.mention, x.latestTs]), [['C1', 2, true, '13.000001'], ['D1', 1, true, '11.000001']])
+  assert.equal(out.convs[0].preview.text, 'newer')
+  assert.deepEqual(out.threads.map((x) => [x.channel, x.threadTs, x.count]), [['C2', '5.000001', 1]])
+  assert.deepEqual(out.alerts.map((h) => h.ts).sort(), ['11.000001', '12.000001'])
+  // Slack's own read mark also counts.
+  assert.deepEqual(compute(hits, state, 'U1', kinds, { D1: '11.000001', C1: '13.000001' }).convs.map((x) => x.channel), [])
+  // Shown once: notified marks keep them from alerting again.
+  assert.deepEqual(compute(hits, { ...state, notified: ['C1:12.000001', 'D1:11.000001'] }, 'U1', kinds, {}).alerts, [])
+})
+
+test('baseline: a first look marks everything read except what Slack says, and alerts nothing', () => {
+  const kinds = new Map([['C1', 'channel'], ['D1', 'dm']])
+  const hits = [hit('C1', '10.000001', 'U2'), hit('D1', '11.000001', 'U2'), hit('C1', '12.000001', 'U2', 'r', '9.000001')]
+  const first = baseline(hits, emptyState(), { D1: '10.000001' })
+  assert.equal(first.baselined, true)
+  const out = compute(hits, first, 'U1', kinds, { D1: '10.000001' })
+  assert.deepEqual(out.convs.map((x) => x.channel), ['D1'], 'the DM Slack calls unread stays unread')
+  assert.deepEqual(out.alerts, [], 'no flood of notifications on install')
+})
+
+test('plainLine and sinceDay', () => {
+  const users = new Map([['U2', { label: 'Robin' }]])
+  assert.equal(plainLine('hi <@U2> in <#C1|general> <!here> <https://x.io|doc> a &amp; b', users), 'hi @Robin in #general @here doc a & b')
+  assert.equal(sinceDay(new Date(2026, 11, 1, 10)), '2026-11-29')
+})
+
+test('activity loop: searches, finds what is new, notifies mentions, badges per workspace', async () => {
+  const { ask, tick, shown, posts } = fakeOrca()
+  await ask('ws.connect', { token: 'xoxp-acme' })
+  slackState.matches = [{ channel: { id: 'C1' }, ts: '100.000001', user: 'U2', text: 'before install' }]
+  await tick()
+  assert.equal(shown.length, 0, 'the first look sets the marks')
+  slackState.matches = [
+    { channel: { id: 'C1' }, ts: '100.000001', user: 'U2', text: 'before install' },
+    { channel: { id: 'C1' }, ts: '200.000001', user: 'U2', text: 'ping <@U1>' }
+  ]
+  await tick()
+  const { activity, totals } = await ask('activity.get', { teamId: 'T1' })
+  assert.deepEqual(activity.convs.map((x) => [x.channel, x.count, x.mention]), [['C1', 1, true]])
+  assert.deepEqual(totals.T1, { unread: 1, mentions: 1 })
+  assert.equal(shown.length, 1)
+  assert.match(shown[0].title, /Robin V in #general/)
+  assert.equal(shown[0].body, 'ping @Souhaib'.replace('Souhaib', 'Sam'))
+  assert.ok(posts.some((p) => p.event === 'activity.changed'))
+  await tick()
+  assert.equal(shown.length, 1, 'not notified twice')
+  // Reading it clears it, in the plugin and in Slack.
+  await ask('conv.read', { teamId: 'T1', channel: 'C1', ts: '200.000001' })
+  assert.deepEqual((await ask('activity.get', { teamId: 'T1' })).activity.convs, [])
+  assert.deepEqual(calls.filter((c) => c.method === 'conversations.mark').at(-1).params, { channel: 'C1', ts: '200.000001' })
+})
+
+test('activity loop: falls back to "* after:" when a date-only query finds nothing', async () => {
+  const { ask, tick } = fakeOrca()
+  await ask('ws.connect', { token: 'xoxp-acme' })
+  slackState.searchNeedsStar = true
+  slackState.matches = [{ channel: { id: 'C1' }, ts: '100.000001', user: 'U2', text: 'x' }]
+  await tick()
+  const queries = calls.filter((c) => c.method === 'search.messages').map((c) => c.params.query)
+  assert.ok(queries[0].startsWith('after:'))
+  assert.ok(queries.at(-1).startsWith('* after:'))
+  await tick()
+  assert.ok(calls.filter((c) => c.method === 'search.messages').at(-1).params.query.startsWith('* after:'), 'the working form is kept')
+})
+
+test('disconnect clears the activity and its badge', async () => {
+  const { ask, tick, storage } = fakeOrca()
+  await ask('ws.connect', { token: 'xoxp-acme' })
+  await tick()
+  assert.ok(storage.has('activity.T1'))
+  await ask('ws.disconnect', { teamId: 'T1' })
+  assert.equal(storage.has('activity.T1'), false)
+  assert.deepEqual((await ask('activity.get', { teamId: 'T1' })).totals, {})
+})
+
+test('conv.open, reactions, thumbnails', async () => {
+  const { ask } = fakeOrca()
+  await ask('ws.connect', { token: 'xoxp-acme' })
+  await ask('team.load', { teamId: 'T1' })
+  assert.deepEqual((await ask('conv.open', { teamId: 'T1', userId: 'U9' })).conv, { id: 'D77', kind: 'dm', name: '', userId: 'U9' })
+  assert.ok((await ask('team.load', { teamId: 'T1' })).convs.some((c) => c.id === 'D77'), 'the new DM is in the cached list')
+  slackState.reacted = true
+  assert.deepEqual(await ask('reaction.set', { teamId: 'T1', channel: 'C1', ts: '1.000001', name: '+1', on: true }), { ok: true })
+  assert.deepEqual(await ask('reaction.set', { teamId: 'T1', channel: 'C1', ts: '1.000001', name: 'thumbsup::skin-tone-3', on: false }), { ok: true })
+  await assert.rejects(ask('reaction.set', { teamId: 'T1', channel: 'C1', ts: '1.000001', name: '<script>', on: true }), (e) => e.code === 'invalid_params')
+  const thumb = await ask('file.thumb', { teamId: 'T1', url: 'https://files.slack.com/files-tmb/T1-F1/a_360.png' })
+  assert.equal(thumb.dataUrl, 'data:image/png;base64,iVBORw==')
+  assert.equal(calls.at(-1).auth, 'Bearer xoxp-acme')
+  await assert.rejects(ask('file.thumb', { teamId: 'T1', url: 'https://evil.example/a.png' }), (e) => e.code === 'invalid_params')
+  await assert.rejects(ask('file.thumb', { teamId: 'T1', url: 'https://files.slack.com.evil.example/a.png' }), (e) => e.code === 'invalid_params')
+  await assert.rejects(ask('file.thumb', { teamId: 'T1', url: 'https://files.slack.com/huge.png' }), (e) => e.code === 'too_large')
+})
+
+test('upload: pieces join, one complete call with the comment and thread, bad hosts refused', async () => {
+  const { ask } = fakeOrca()
+  await ask('ws.connect', { token: 'xoxp-acme' })
+  const bytes = new Uint8Array(1000).map((_, i) => i % 256)
+  const b64 = (u) => Buffer.from(u).toString('base64')
+  await ask('upload.chunk', { uploadId: 'aaaaaaaa-1', index: 0, data: b64(bytes.subarray(0, 600)) })
+  await ask('upload.chunk', { uploadId: 'aaaaaaaa-1', index: 1, data: b64(bytes.subarray(600)) })
+  await ask('upload.send', { teamId: 'T1', channel: 'C1', threadTs: '1.000001', text: 'see <@U2>', files: [{ uploadId: 'aaaaaaaa-1', name: '../shot.png', size: 1000 }] })
+  const put = calls.find((c) => c.method === 'FILE POST')
+  assert.equal(put.size, 1000)
+  assert.deepEqual(JSON.parse(slackState.completed.files), [{ id: 'F11', title: '.._shot.png' }])
+  assert.equal(slackState.completed.thread_ts, '1.000001')
+  assert.equal(slackState.completed.initial_comment, 'see <@U2>')
+  await assert.rejects(ask('upload.send', { teamId: 'T1', channel: 'C1', files: [{ uploadId: 'aaaaaaaa-1', name: 'x', size: 1000 }] }), (e) => e.code === 'conflict', 'pieces are gone after a send')
+  await ask('upload.chunk', { uploadId: 'bbbbbbbb-2', index: 0, data: b64(bytes) })
+  await assert.rejects(ask('upload.send', { teamId: 'T1', channel: 'C1', files: [{ uploadId: 'bbbbbbbb-2', name: 'x', size: 999 }] }), /incomplete/)
+  await ask('upload.chunk', { uploadId: 'cccccccc-3', index: 0, data: b64(bytes) })
+  slackState.badUploadHost = true
+  await assert.rejects(ask('upload.send', { teamId: 'T1', channel: 'C1', files: [{ uploadId: 'cccccccc-3', name: 'x', size: 1000 }] }), /not its file host/)
+  assert.ok(!calls.some((c) => String(c.url ?? '').includes('evil')), 'the token never goes to another host')
 })

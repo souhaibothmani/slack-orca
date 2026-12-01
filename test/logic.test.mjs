@@ -54,7 +54,7 @@ test('a full page after the last message shown starts again instead of hiding a 
 
 test('conversation titles: DMs by name, yourself marked, group DMs without you', () => {
   assert.equal(L.convTitle(ctx, team.convs[2]), 'Robin Vale')
-  assert.equal(L.convTitle(ctx, team.convs[4]), 'Sam (you)')
+  assert.equal(L.convTitle(ctx, team.convs[4]), 'Sam (tu)')
   assert.equal(L.convTitle(ctx, team.convs[5]), 'Robin Vale, Alex')
 })
 
@@ -191,4 +191,26 @@ test('archive links and safe urls', () => {
   assert.equal(L.archiveUrl('https://acme.slack.com', 'C1'), 'https://acme.slack.com/archives/C1')
   assert.equal(L.safeUrl('javascript:alert(1)'), false)
   assert.equal(L.safeUrl('https://x.io'), true)
+})
+
+test('people: only those without a DM, not you, not bots or deleted, only when searching', () => {
+  assert.deepEqual(L.people(ctx, team.convs, ''), [])
+  assert.deepEqual(L.people(ctx, team.convs, 'a').map((u) => u.id), ['U3', 'U4'])
+  assert.deepEqual(L.people(ctx, team.convs, 'robin'), [], 'Robin already has a DM')
+  assert.deepEqual(L.people(ctx, team.convs, 'sam'), [], 'not yourself')
+})
+
+test('preview: first line with text, names for mentions, cut', () => {
+  assert.equal(L.preview('\n*Hi* <@U2>, see <https://x.io|doc>', ctx), 'Hi @Robin Vale, see doc')
+  assert.equal(L.preview('```\ncode line\n```', ctx), 'code line')
+  assert.equal(L.preview('x'.repeat(200), ctx, 10), 'xxxxxxxxx…')
+  assert.equal(L.preview('', ctx), '')
+})
+
+test('reactions toggle yours; emoji names are one per picture', () => {
+  const r = [{ name: '+1', count: 2, mine: false }, { name: 'eyes', count: 1, mine: true }]
+  assert.deepEqual(L.toggleReaction(r, '+1')[0], { name: '+1', count: 3, mine: true })
+  assert.deepEqual(L.toggleReaction(r, 'eyes').map((x) => x.name), ['+1'])
+  assert.deepEqual(L.toggleReaction([], 'tada'), [{ name: 'tada', count: 1, mine: true }])
+  assert.ok(L.EMOJI_NAMES.includes('+1') && !L.EMOJI_NAMES.includes('thumbsup'))
 })

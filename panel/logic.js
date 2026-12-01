@@ -27,11 +27,11 @@ export function dayLabel(ts, now = new Date()) {
   const d = tsDate(ts)
   const yesterday = new Date(now)
   yesterday.setDate(now.getDate() - 1)
-  if (dayKey(d) === dayKey(now)) return 'Today'
-  if (dayKey(d) === dayKey(yesterday)) return 'Yesterday'
+  if (dayKey(d) === dayKey(now)) return 'Oggi'
+  if (dayKey(d) === dayKey(yesterday)) return 'Ieri'
   const opts = { weekday: 'short', day: 'numeric', month: 'short' }
   if (d.getFullYear() !== now.getFullYear()) opts.year = 'numeric'
-  return d.toLocaleDateString('en-GB', opts)
+  return d.toLocaleDateString('it-IT', opts)
 }
 
 export const sameDay = (a, b) => dayKey(tsDate(a)) === dayKey(tsDate(b))
@@ -98,7 +98,7 @@ export function convTitle(ctx, conv) {
   if (!conv) return 'Conversation'
   if (conv.kind === 'dm') {
     const label = userLabel(ctx, conv.userId)
-    return conv.userId === ctx.selfId ? `${label} (you)` : label
+    return conv.userId === ctx.selfId ? `${label} (tu)` : label
   }
   if (conv.kind === 'group') return groupTitle(ctx, conv.name)
   return conv.name
@@ -421,3 +421,43 @@ export function archiveUrl(base, channel, ts, threadTs) {
 }
 
 export const safeUrl = (url) => /^(https?:|mailto:)/i.test(String(url))
+
+// ---------- v0.2: people, previews, emoji list ----------
+
+/** People you have no DM with yet, for "write to someone": the filter shows them under Persone. */
+export function people(ctx, convs, query, limit = 8) {
+  if (!query.trim()) return []
+  const withDm = new Set(convs.filter((c) => c.kind === 'dm').map((c) => c.userId))
+  return [...ctx.users.values()]
+    .filter((u) => !u.deleted && !u.bot && u.id !== ctx.selfId && !withDm.has(u.id) && matches(`${u.label} ${u.realName} ${u.handle}`, query))
+    .sort((a, b) => fold(a.label).localeCompare(fold(b.label)))
+    .slice(0, limit)
+}
+
+/** One line of a message for a list row: names for mentions, no styles, at most `max` characters. */
+export function preview(text, ctx, max = 120) {
+  for (const b of parse(text, ctx)) {
+    const line = b.t === 'pre' ? b.v.split('\n').find((l) => l.trim()) : b.lines.map((l) => plain(l)).find((l) => l.trim())
+    if (line && line.trim()) {
+      const one = line.replace(/\s+/g, ' ').trim()
+      return one.length > max ? one.slice(0, max - 1) + '…' : one
+    }
+  }
+  return ''
+}
+
+/** Emoji names for the reaction picker, one name per picture, in the table's order. */
+export const EMOJI_NAMES = (() => {
+  const seen = new Set()
+  return Object.entries(EMOJI)
+    .filter(([, char]) => !seen.has(char) && seen.add(char))
+    .map(([name]) => name)
+})()
+
+/** Who reacted is not kept; the count and whether you did are. Toggling yours changes both. */
+export function toggleReaction(reactions, name) {
+  const found = reactions.find((r) => r.name === name)
+  if (!found) return [...reactions, { name, count: 1, mine: true }]
+  if (!found.mine) return reactions.map((r) => (r.name === name ? { ...r, count: r.count + 1, mine: true } : r))
+  return reactions.map((r) => (r.name === name ? { ...r, count: r.count - 1, mine: false } : r)).filter((r) => r.count > 0)
+}

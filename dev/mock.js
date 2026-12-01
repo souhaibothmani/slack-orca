@@ -40,11 +40,26 @@ const history = {
     m(ts(80), 'U1', 'On it. I think it is the cert again.\n&gt; The certificate chain is incomplete', { edited: true }),
     m(ts(70), null, 'Build #412 passed', { botName: 'GitHub', subtype: 'bot_message' }),
     m(ts(40), 'U3', 'Can we move the review to 3pm? <!here>', { threadTs: ts(40), replyCount: 2, reactions: [{ name: '+1', count: 2, mine: true }, { name: 'eyes', count: 1, mine: false }] }),
-    m(ts(20), 'U1', 'Here is the plan:\n```\n1. fix cert\n2. redeploy\n```', { files: [{ name: 'plan.pdf', url: 'https://acme.slack.com/files/x' }] }),
+    m(ts(20), 'U1', 'Here is the plan:\n```\n1. fix cert\n2. redeploy\n```', {
+      files: [
+        { name: 'plan.pdf', url: 'https://acme.slack.com/files/x', thumb: null, width: 0, height: 0 },
+        { name: 'screen.png', url: 'https://acme.slack.com/files/y', thumb: 'https://files.slack.com/t/screen_360.png', width: 360, height: 200 }
+      ]
+    }),
     m(ts(19), 'U4', 'Thanks! :tada:')
   ]
 }
 const threads = { [ts(40)]: [history.C2[5], m(ts(35), 'U2', 'Fine for me'), m(ts(30), 'U1', 'Ok, moved.')] }
+const item = (channel, count, mention, minsAgo, user, text, threadTs = null) => ({ channel, threadTs, count, mention, latestTs: ts(minsAgo), preview: { user, botName: null, text } })
+const activity = {
+  T1: {
+    teamId: 'T1', checkedAt: Date.now(), error: null,
+    convs: [item('C2', 2, true, 19, 'U4', 'Thanks! :tada:'), item('D2', 1, true, 25, 'U3', 'Can you look at the <https://x.io|budget>?'), item('C1', 4, false, 50, 'U2', 'Lunch at 1?')],
+    threads: [item('C2', 1, false, 30, 'U2', 'Fine for me', ts(40))]
+  }
+}
+const totals = { T1: { unread: 4, mentions: 2 }, T2: { unread: 1, mentions: 0 } }
+const svg = btoa('<svg xmlns="http://www.w3.org/2000/svg" width="360" height="200"><rect width="360" height="200" fill="#3b5b8c"/><text x="20" y="110" font-size="28" fill="#fff">screen.png</text></svg>')
 let n = 0
 const answers = {
   'ws.list': () => ({ workspaces }),
@@ -69,6 +84,27 @@ const answers = {
     const msg = Object.values(history).flat().find((x) => x.ts === p.ts)
     Object.assign(msg, { text: p.text, edited: true })
     return { message: msg }
+  },
+  'activity.get': ({ teamId }) => ({ activity: activity[teamId] ?? null, totals }),
+  'conv.read': (p) => {
+    window.__read = (window.__read || []).concat([p.channel])
+    if (activity.T1) activity.T1.convs = activity.T1.convs.filter((x) => x.channel !== p.channel)
+    return { ok: true }
+  },
+  'thread.read': () => ({ ok: true }),
+  'conv.open': ({ userId }) => {
+    const conv = { id: 'D9', kind: 'dm', name: '', userId }
+    teams.T1.convs.push(conv)
+    history.D9 = []
+    return { conv }
+  },
+  'reaction.set': (p) => ((window.__reactions = (window.__reactions || []).concat([p])), { ok: true }),
+  'file.thumb': () => ({ dataUrl: 'data:image/svg+xml;base64,' + svg }),
+  'upload.chunk': (p) => ((window.__chunks = (window.__chunks || []).concat([p.uploadId])), { ok: true }),
+  'upload.send': (p) => {
+    window.__uploads = (window.__uploads || []).concat([p])
+    ;(history[p.channel] ||= []).push(m(`${now}.${String(950 + ++n).padStart(6, '0')}`, 'U1', p.text ?? '', { files: p.files.map((f) => ({ name: f.name, url: null, thumb: null, width: 0, height: 0 })) }))
+    return { ok: true }
   },
   'message.delete': (p) => {
     for (const k of Object.keys(history)) history[k] = history[k].filter((x) => x.ts !== p.ts)

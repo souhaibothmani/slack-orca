@@ -15,7 +15,15 @@
         "im:history",
         "mpim:history",
         "users:read",
-        "chat:write"
+        "chat:write",
+        "search:read",
+        "im:write",
+        "channels:write",
+        "groups:write",
+        "mpim:write",
+        "reactions:write",
+        "files:read",
+        "files:write"
       ]
     }
   },

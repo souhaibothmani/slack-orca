@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "slack-orca",
   "name": "Slack",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Slack in the Orca sidebar: switch workspace, see channels and DMs, read, reply in threads, mention people.",
   "engines": {
     "orca": ">=1.4.248"
@@ -26,6 +26,9 @@
     },
     {
       "kind": "secrets:own"
+    },
+    {
+      "kind": "notifications:show"
     }
   ]
 }

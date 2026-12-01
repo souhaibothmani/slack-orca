@@ -22,12 +22,31 @@ declare module 'orca' {
     }
     'message.edit': { input: { teamId: string; channel: string; ts: string; text: string }; output: { message: SlackMessage } }
     'message.delete': { input: { teamId: string; channel: string; ts: string }; output: { ok: true } }
+    /** The last new-activity answer of a workspace (null before the first search), and every badge. */
+    'activity.get': { input: { teamId: string }; output: { activity: Activity | null; totals: Record<string, Totals> } }
+    /** Read up to `ts`: in the plugin, and in Slack (conversations.mark). */
+    'conv.read': { input: { teamId: string; channel: string; ts: string }; output: { ok: true } }
+    'thread.read': { input: { teamId: string; channel: string; threadTs: string; ts: string }; output: { ok: true } }
+    /** The DM with a person, opened if it does not exist yet. */
+    'conv.open': { input: { teamId: string; userId: string }; output: { conv: Conv } }
+    'reaction.set': { input: { teamId: string; channel: string; ts: string; name: string; on: boolean }; output: { ok: true } }
+    /** A Slack-hosted thumbnail as a data: URL (the panel cannot fetch, and Slack wants the token). */
+    'file.thumb': { input: { teamId: string; url: string }; output: { dataUrl: string } }
+    /** One base64 piece of a file to upload (a request is capped, so files go in pieces). */
+    'upload.chunk': { input: { uploadId: string; index: number; data: string }; output: { ok: true } }
+    /** Sends the uploaded files to a conversation or thread, with `text` (Slack-encoded) as comment. */
+    'upload.send': {
+      input: { teamId: string; channel: string; threadTs?: string; text?: string; files: { uploadId: string; name: string; size: number }[] }
+      output: { ok: true }
+    }
   }
   interface PluginPanelEvents {
     /** A workspace was added or removed (by any panel). */
     'ws.changed': { workspaces: Workspace[] }
     /** A message was sent, edited or deleted from any panel: others refresh that conversation. */
     'conv.touched': { teamId: string; channel: string; threadTs: string | null }
+    /** A workspace's new activity changed (a search, or a read mark). */
+    'activity.changed': { activity: Activity; totals: Record<string, Totals> }
   }
 }
 
@@ -59,6 +78,8 @@ export type SlackUser = {
   /** What Slack shows: display name, else real name, else handle. */
   label: string
   realName: string
+  /** The job title on the profile; empty when not set. */
+  title: string
   bot: boolean
   deleted: boolean
 }
@@ -71,7 +92,38 @@ export type TeamData = {
   loadedAt: number
 }
 
-export type SlackFile = { name: string; url: string | null }
+export type SlackFile = {
+  name: string
+  /** The file's page in Slack. */
+  url: string | null
+  /** Images only: a files.slack.com thumbnail the worker can fetch. */
+  thumb: string | null
+  width: number
+  height: number
+}
+
+/** Unread messages of one conversation, or (threadTs set) of one thread. */
+export type ActivityItem = {
+  channel: string
+  threadTs: string | null
+  count: number
+  /** A DM, a group DM, or a message that mentions you (@you, @here, @channel). */
+  mention: boolean
+  latestTs: string
+  preview: { user: string | null; botName: string | null; text: string }
+}
+
+export type Activity = {
+  teamId: string
+  checkedAt: number | null
+  /** Why the last search failed, if it did. */
+  error: string | null
+  /** Newest first. */
+  convs: ActivityItem[]
+  threads: ActivityItem[]
+}
+
+export type Totals = { unread: number; mentions: number }
 
 export type SlackReaction = { name: string; count: number; mine: boolean }
 

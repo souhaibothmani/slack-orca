@@ -1,22 +1,39 @@
 # Slack for Orca
 
-Slack in Orca's right sidebar, as yourself. Four screens, one at a time, with a `←` back button:
+Slack in Orca's right sidebar, as yourself. Two screens:
 
-1. **Conversations**: the workspace name at the top opens the switcher (switch, add, disconnect).
-   Below: a filter, then **Recent** (what you opened here), **Channels** (public and private) and
-   **Direct messages** (DMs and group DMs).
-2. **Conversation**: the messages, newest at the bottom, grouped by author like Slack. Mentions,
-   links, code, quotes, files, reactions and "N replies". **Load older messages** at the top.
-   Hover a message to reply in a thread, open it in Slack, or edit and delete your own.
-3. **Thread**: the parent, then the replies. **Also send to #channel** broadcasts your reply.
-4. **Connect**: paste a User OAuth Token (`xoxp-`). One per workspace.
+1. **Home**: the workspace name at the top opens the switcher (switch, add, disconnect; a badge per
+   workspace, and a dot when another workspace has news). The pencil starts a new message. Below:
+   - **Nuovi**: conversations with unread messages, newest first, with who wrote what. Red badge =
+     a DM, a group DM, or a mention of you (`@you`, `@here`, `@channel`).
+   - **Thread**: threads you wrote in, or that mention you, with new replies.
+   - **Canali** and **Messaggi diretti**, folding like Slack's sections; unread ones in bold.
+   - **Cerca canali e persone** finds conversations, and people you have no DM with yet (**Persone**).
+2. **Chat**: the messages, newest at the bottom, grouped by author like Slack. Mentions, links,
+   code, quotes, files, image thumbnails, reactions and "N risposte". Opening a chat marks it read
+   here and in Slack. Click a name or an avatar for the profile card and **Messaggio**. Hover a
+   message to react, reply in a thread, open it in Slack, or edit and delete your own. A thread
+   opens inside this screen; **Invia anche in #canale** broadcasts your reply.
 
 The composer: Enter sends, Shift+Enter adds a line. Type `@` for people (and `@here`, `@channel`,
-`@everyone`) or `#` for channels; arrows and Enter or Tab pick. What you pick is sent as a real
-Slack mention (`<@U…>`, `<#C…>`, `<!here>`), so people get notified.
+`@everyone`) or `#` for channels; arrows and Enter or Tab pick. Mentions go out as real Slack
+mentions, so people get notified. The paperclip attaches files (up to 10, 20 MB each); a pasted
+screenshot becomes an attachment.
 
-An open conversation or thread asks Slack for its newest messages every 6 s while the panel is
-visible. That also brings in edits, deletes and reply counts.
+## How new messages are found
+
+Every 20 s the worker asks Slack's search (`search.messages`) for the newest messages of every
+connected workspace, and compares them with two read marks: the plugin's own (set when you open a
+chat, and on the first look after install, so old messages do not flood in) and Slack's
+(`last_read`, which Slack gives for DMs). A new DM or mention also shows a desktop notification.
+
+Limits of this way:
+- Up to about 20–30 s late, and only messages of the last two days.
+- Search returns one message when several are close together, so a count can be lower than Slack's.
+- Your search settings in Slack (excluded channels) also apply here.
+- It runs while Orca's plugin worker runs.
+
+An open chat also asks for its newest messages every 6 s while the panel is visible.
 
 ## Set up: one Slack app per workspace
 
@@ -35,27 +52,29 @@ The plugin checks the token with `auth.test`, refuses a bot token (`xoxb-`) or o
 scopes below, then keeps it in the OS keychain (plugin storage when the machine has no keychain).
 
 User Token Scopes: `channels:read groups:read im:read mpim:read channels:history groups:history
-im:history mpim:history users:read chat:write`.
+im:history mpim:history users:read chat:write search:read im:write channels:write groups:write
+mpim:write reactions:write files:read files:write`.
+
+`channels:write`, `groups:write`, `im:write` and `mpim:write` are what Slack asks for marking as
+read and opening DMs. They also allow creating and archiving channels; the plugin never does.
 
 ## How it works
 
 - `panel/index.html`, `panel/app.js`, `panel/style.css`: the screens, plain DOM in Orca's sandboxed
   frame, coloured from the `--orca-*` theme variables. The frame has no network; it asks the worker.
 - `panel/logic.js`: Slack text in and out (mrkdwn, mentions, escaping), the picker, lists, times.
-- `src/worker.ts`: the only part that calls `https://slack.com/api`. It runs on the machine where
-  the Orca app runs (your desktop), not on an SSH host.
+- `src/worker.ts`: the only part that calls Slack. It runs on the machine where the Orca app runs
+  (your desktop), not on an SSH host. The token goes only to `slack.com/api` and `files.slack.com`.
 - `src/protocol.ts`: the request and event types both sides share.
 
-What one load costs: the conversation list is `users.conversations` + `users.list` (one call per
-200), kept 5 minutes. Opening a conversation is one `conversations.history`; a poll is one more.
-People missing from the list (other organisations) are looked up once with `users.info`.
+Images: the worker fetches the thumbnail with the token and hands the panel a `data:` URL. Uploads:
+the panel sends the file to the worker in pieces, then the worker uses `files.getUploadURLExternal`
+and `files.completeUploadExternal`.
 
 ## Not in this version
 
-- Unread counts and bold unread channels: Slack has no public call that gives them for every
-  conversation at once, and one call per conversation would hit the rate limit.
-- Marking as read in Slack, adding reactions, uploading files, images inline.
-- Notifications for new DMs or mentions while the panel is closed.
+- Exact unread counts for channels as Slack shows them: Slack has no public call for all of them.
+- Notifications while Orca's plugin worker is stopped.
 
 ## Develop
 

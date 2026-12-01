@@ -2,6 +2,7 @@
 // (`orca.plugin.request` / `orca.plugin.on`), which is the part that calls Slack.
 // Screens: Connect -> Conversations -> Conversation -> Thread, with a back button.
 import {
+  EMOJI_NAMES,
   archiveUrl,
   clock,
   cmpTs,
@@ -15,19 +16,25 @@ import {
   mentionAt,
   mergeLatest,
   parse,
+  people,
   prependOlder,
+  preview,
   safeUrl,
   sameDay,
   sections,
   startsGroup,
   suggest,
+  toggleReaction,
   uniqueLabel,
   userLabel
 } from './logic.js'
 
 const orca = window.orca
 const NAV_KEY = 'slack.nav'
-const recentKey = (team) => `slack.recent.${team}`
+const FOLD_KEY = 'slack.collapsed'
+/** Files go to the worker in pieces of this many bytes (a multiple of 3, so base64 parts join). */
+const CHUNK_BYTES = 480 * 1024
+const UPLOAD_MAX = 20 * 1024 * 1024
 /** An open conversation or thread asks Slack for its newest messages this often. */
 const POLL_MS = 6000
 
@@ -51,7 +58,13 @@ const ICONS = {
   trash: '<path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/>',
   external: '<path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>',
   file: '<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/>',
-  search: '<circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>'
+  search: '<circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>',
+  compose:
+    '<path d="M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.375 2.625a1 1 0 0 1 3 3l-9.013 9.014a2 2 0 0 1-.853.505l-2.873.84a.5.5 0 0 1-.62-.62l.84-2.873a2 2 0 0 1 .506-.852z"/>',
+  clip: '<path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/>',
+  smile: '<circle cx="12" cy="12" r="10"/><path d="M8 14s1.5 2 4 2 4-2 4-2"/><path d="M9 9h.01"/><path d="M15 9h.01"/>',
+  right: '<path d="m9 18 6-6-6-6"/>',
+  thread: '<path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"/><path d="M8 12h8"/><path d="M8 8h5"/>'
 }
 
 function icon(name, cls) {
@@ -126,7 +139,36 @@ const S = {
   error: null,
   sending: false,
   /** Scroll asks for the next render: 'bottom' or 'older' (keep the distance from the bottom). */
-  scroll: null
+  scroll: null,
+  /** teamId -> the worker's last new-activity answer; teamId -> badge counts. */
+  activity: new Map(),
+  totals: {},
+  /** Home sections folded away, as in Slack: { channels, dms }. */
+  folded: loadFolded(),
+  /** The open profile card and reaction picker: the message ts they hang under. */
+  profile: null,
+  emojiFor: null,
+  emojiQuery: '',
+  /** Files waiting to be sent, per composer: key -> [{ id, file }]. */
+  attach: new Map(),
+  /** Thumbnail url -> data: URL, 'loading' or 'error'. */
+  thumbs: new Map()
+}
+
+function loadFolded() {
+  try {
+    return JSON.parse(localStorage.getItem(FOLD_KEY) || '{}') || {}
+  } catch {
+    return {}
+  }
+}
+
+function fold(section) {
+  S.folded = { ...S.folded, [section]: !S.folded[section] }
+  try {
+    localStorage.setItem(FOLD_KEY, JSON.stringify(S.folded))
+  } catch {}
+  render()
 }
 
 const busy = () => S.pending > 0
@@ -141,6 +183,8 @@ function go(nav) {
   S.pick = null
   S.editing = null
   S.confirmDelete = null
+  S.profile = null
+  S.emojiFor = null
   try {
     localStorage.setItem(NAV_KEY, JSON.stringify(nav))
   } catch {}
@@ -187,6 +231,72 @@ async function loadTeam(fresh = false, quiet = false) {
   render()
 }
 
+// ---------- new activity (the worker searches every workspace each 20 s) ----------
+
+async function loadActivity(teamId) {
+  if (!teamId) return
+  const answer = await request('activity.get', { teamId }).catch(() => null)
+  if (!answer) return
+  if (answer.activity) S.activity.set(teamId, answer.activity)
+  S.totals = answer.totals
+  render()
+}
+
+/** Unread count and mention per conversation of the open workspace, for bold rows and badges. */
+function unreadByChannel() {
+  const out = new Map()
+  for (const item of S.activity.get(S.nav.team)?.convs ?? []) out.set(item.channel, item)
+  return out
+}
+
+/** Other workspaces with something for you: the dot on the workspace button. */
+function othersUnread() {
+  return Object.entries(S.totals).some(([teamId, t]) => teamId !== S.nav.team && t.unread > 0)
+}
+
+/** Read in the plugin and in Slack, once per newer message, only while someone can see it. */
+function markConvRead(conv) {
+  const last = conv.messages[conv.messages.length - 1]
+  if (!last || document.visibilityState !== 'visible') return
+  if (conv.marked && cmpTs(last.ts, conv.marked) <= 0) return
+  conv.marked = last.ts
+  const [teamId, channel] = conv.key.split(':')
+  const a = S.activity.get(teamId)
+  if (a) S.activity.set(teamId, { ...a, convs: a.convs.filter((x) => x.channel !== channel) })
+  void request('conv.read', { teamId, channel, ts: last.ts }).catch(() => undefined)
+}
+
+function markThreadRead(thread) {
+  const last = thread.messages[thread.messages.length - 1]
+  if (!last || document.visibilityState !== 'visible') return
+  if (thread.marked && cmpTs(last.ts, thread.marked) <= 0) return
+  thread.marked = last.ts
+  const [teamId, channel, threadTs] = thread.key.split(':')
+  const a = S.activity.get(teamId)
+  if (a) S.activity.set(teamId, { ...a, threads: a.threads.filter((x) => !(x.channel === channel && x.threadTs === threadTs)) })
+  void request('thread.read', { teamId, channel, threadTs, ts: last.ts }).catch(() => undefined)
+}
+
+async function openActivity(item) {
+  if (!item.threadTs) return openConv(item.channel)
+  await openConv(item.channel)
+  if (S.nav.channel === item.channel) await openThread(item.threadTs)
+}
+
+/** The DM with a person: the one in the list, or Slack opens a new one. */
+async function openDm(userId) {
+  const t = team()
+  const known = t?.convs.find((c) => c.kind === 'dm' && c.userId === userId)
+  if (known) return openConv(known.id)
+  const teamId = S.nav.team
+  const answer = await run(() => request('conv.open', { teamId, userId }))
+  if (!answer) return
+  const now = S.teams.get(teamId)
+  if (now && !now.convs.some((c) => c.id === answer.conv.id)) S.teams.set(teamId, { ...now, convs: [...now.convs, answer.conv] })
+  S.query = ''
+  await openConv(answer.conv.id)
+}
+
 async function loadWorkspaces() {
   const answer = await run(() => request('ws.list'))
   if (!answer) return
@@ -208,6 +318,7 @@ function setWorkspaces(list, startup = false) {
   }
   render()
   if (S.nav.team && !S.teams.has(S.nav.team)) void loadTeam()
+  if (S.nav.team && !S.activity.has(S.nav.team)) void loadActivity(S.nav.team)
   if (startup && S.nav.screen === 'conv') void openConv(S.nav.channel)
 }
 
@@ -233,30 +344,14 @@ function switchTeam(teamId) {
   S.query = ''
   go({ screen: 'home', team: teamId })
   if (!S.teams.has(teamId)) void loadTeam()
+  void loadActivity(teamId)
 }
 
 // ---------- conversations ----------
 
 const convKey = (channel) => `${S.nav.team}:${channel}`
 
-function remember(channel) {
-  try {
-    const key = recentKey(S.nav.team)
-    const list = JSON.parse(localStorage.getItem(key) || '[]').filter((id) => id !== channel)
-    localStorage.setItem(key, JSON.stringify([channel, ...list].slice(0, 6)))
-  } catch {}
-}
-
-function recent() {
-  try {
-    return JSON.parse(localStorage.getItem(recentKey(S.nav.team)) || '[]')
-  } catch {
-    return []
-  }
-}
-
 async function openConv(channel) {
-  remember(channel)
   const key = convKey(channel)
   if (S.conv?.key !== key) S.conv = { key, channel, messages: [], hasMore: false, loaded: false }
   S.thread = null
@@ -311,6 +406,7 @@ const refreshConv = single(async (quiet = false) => {
   }
   conv.loaded = true
   render()
+  markConvRead(conv)
 })
 
 async function loadOlder() {
@@ -345,6 +441,7 @@ const refreshThread = single(async (quiet = false) => {
   thread.messages = answer.messages
   thread.loaded = true
   render()
+  markThreadRead(thread)
 })
 
 function backToConv() {
@@ -364,19 +461,60 @@ function draft(key) {
   return d
 }
 
+const attached = (key) => S.attach.get(key) ?? []
+
+function addFiles(key, list) {
+  const files = [...list]
+  const big = files.find((f) => f.size > UPLOAD_MAX)
+  if (big) {
+    S.error = `${big.name} supera 20 MB: aprilo in Slack per inviarlo.`
+    return render()
+  }
+  const now = attached(key)
+  S.attach.set(key, [...now, ...files.map((file) => ({ id: crypto.randomUUID(), file }))].slice(0, 10))
+  render()
+}
+
+function dropFile(key, id) {
+  S.attach.set(key, attached(key).filter((x) => x.id !== id))
+  render()
+}
+
+function base64(bytes) {
+  let s = ''
+  for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000))
+  return btoa(s)
+}
+
+/** Each file goes to the worker in pieces (a request is capped), then one call sends them all. */
+async function uploadAll(teamId, channel, threadTs, text, list) {
+  const files = []
+  for (const { id, file } of list) {
+    const bytes = new Uint8Array(await file.arrayBuffer())
+    for (let i = 0, n = 0; i < bytes.length; i += CHUNK_BYTES, n++)
+      await request('upload.chunk', { uploadId: id, index: n, data: base64(bytes.subarray(i, i + CHUNK_BYTES)) })
+    files.push({ uploadId: id, name: file.name || 'file', size: bytes.length })
+  }
+  return request('upload.send', { teamId, channel, ...(threadTs ? { threadTs } : {}), ...(text ? { text } : {}), files }, { timeoutMs: 120_000 })
+}
+
 async function send() {
   const key = draftKey()
   const d = draft(key)
-  if (!d.text.trim() || S.sending) return
+  const files = attached(key)
+  if ((!d.text.trim() && !files.length) || S.sending) return
   const [teamId, channel, threadTs] = key.split(':')
-  const text = encode(d.text, d.tokens)
+  const text = d.text.trim() ? encode(d.text, d.tokens) : ''
   const sent = d.text
   S.sending = true
   try {
     const answer = await run(() =>
-      request('message.send', { teamId, channel, text, ...(threadTs ? { threadTs, broadcast: d.broadcast } : {}) })
+      files.length
+        ? uploadAll(teamId, channel, threadTs, text, files)
+        : request('message.send', { teamId, channel, text, ...(threadTs ? { threadTs, broadcast: d.broadcast } : {}) })
     )
     if (!answer) return
+    if (files.length) S.attach.delete(key)
     // Cleared only now: a failed send keeps what was typed.
     if (d.text === sent) {
       d.text = ''
@@ -393,6 +531,32 @@ async function send() {
     S.sending = false
     render()
   }
+}
+
+async function react(m, name) {
+  const conv = S.conv
+  if (!conv) return
+  const on = !m.reactions.find((r) => r.name === name)?.mine
+  const before = m.reactions
+  m.reactions = toggleReaction(m.reactions, name)
+  S.emojiFor = null
+  render()
+  const [teamId, channel] = conv.key.split(':')
+  const answer = await run(() => request('reaction.set', { teamId, channel, ts: m.ts, name, on }))
+  if (!answer) {
+    m.reactions = before
+    render()
+  }
+}
+
+function loadThumb(url) {
+  if (S.thumbs.has(url)) return
+  S.thumbs.set(url, 'loading')
+  const teamId = S.nav.team
+  request('file.thumb', { teamId, url })
+    .then((a) => S.thumbs.set(url, a.dataUrl))
+    .catch(() => S.thumbs.set(url, 'error'))
+    .finally(() => render())
 }
 
 function startEdit(m) {
@@ -553,7 +717,7 @@ function errorBanner() {
     { class: 'banner error' },
     icon('alert'),
     h('div', { class: 'msg' }, S.error),
-    h('button', { class: 'icon-btn', title: 'Dismiss', 'aria-label': 'Dismiss', onclick: () => ((S.error = null), render()) }, icon('x'))
+    h('button', { class: 'icon-btn', title: 'Chiudi', 'aria-label': 'Chiudi', onclick: () => ((S.error = null), render()) }, icon('x'))
   )
 }
 
@@ -627,7 +791,65 @@ function reactions(m) {
   return h(
     'div',
     { class: 'reactions' },
-    m.reactions.map((r) => h('span', { class: `reaction${r.mine ? ' mine' : ''}`, title: `:${r.name}:` }, emoji(r.name) ?? `:${r.name}:`, ' ', String(r.count)))
+    m.reactions.map((r) =>
+      h(
+        'button',
+        { class: `reaction${r.mine ? ' mine' : ''}`, title: `:${r.name}:`, 'aria-label': `Reazione ${r.name}`, onclick: () => react(m, r.name) },
+        emoji(r.name) ?? `:${r.name}:`,
+        ' ',
+        String(r.count)
+      )
+    ),
+    h('button', { class: 'reaction add', title: 'Aggiungi reazione', 'aria-label': 'Aggiungi reazione', onclick: (e) => openEmoji(e, m) }, icon('smile'))
+  )
+}
+
+function openEmoji(e, m) {
+  e.stopPropagation()
+  S.emojiFor = S.emojiFor === m.ts ? null : m.ts
+  S.emojiQuery = ''
+  S.profile = null
+  render()
+}
+
+function emojiPicker(m) {
+  if (S.emojiFor !== m.ts) return null
+  const q = S.emojiQuery.trim().toLowerCase()
+  const names = EMOJI_NAMES.filter((n) => !q || n.includes(q)).slice(0, 48)
+  return h(
+    'div',
+    { class: 'popover emoji-pop', onclick: (e) => e.stopPropagation() },
+    h('input', {
+      class: 'field small',
+      key: 'emoji-q',
+      keep: true,
+      value: S.emojiQuery,
+      placeholder: 'Cerca emoji',
+      'aria-label': 'Cerca emoji',
+      oninput: (e) => ((S.emojiQuery = e.target.value), render()),
+      onkeydown: (e) => {
+        if (e.key === 'Escape') (S.emojiFor = null), render()
+        if (e.key === 'Enter' && names[0]) react(m, names[0])
+      }
+    }),
+    h(
+      'div',
+      { class: 'emoji-grid' },
+      names.map((n) => h('button', { class: 'emoji', title: `:${n}:`, 'aria-label': n, onclick: () => react(m, n) }, emoji(n))),
+      names.length ? null : h('span', { class: 'muted' }, 'Nessuna emoji.')
+    )
+  )
+}
+
+function thumb(f) {
+  const data = S.thumbs.get(f.thumb)
+  if (!data) loadThumb(f.thumb)
+  const width = Math.min(f.width || 260, 260)
+  const ratio = f.width && f.height ? `${f.width} / ${f.height}` : '4 / 3'
+  return h(
+    'button',
+    { class: 'thumb', title: f.name, style: `width:${width}px;aspect-ratio:${ratio}`, onclick: () => open(f.url) },
+    data && data !== 'loading' && data !== 'error' ? h('img', { src: data, alt: f.name }) : h('span', { class: 'thumb-name' }, data === 'error' ? f.name : '')
   )
 }
 
@@ -636,8 +858,48 @@ function files(m) {
   return h(
     'div',
     { class: 'files' },
-    m.files.map((f) => h('button', { class: 'file', disabled: !f.url, title: f.url ? 'Open in Slack' : '', onclick: () => open(f.url) }, icon('file'), h('span', {}, f.name)))
+    m.files.map((f) =>
+      f.thumb ? thumb(f) : h('button', { class: 'file', disabled: !f.url, title: f.url ? 'Apri in Slack' : '', onclick: () => open(f.url) }, icon('file'), h('span', {}, f.name))
+    )
   )
+}
+
+function profileCard(m) {
+  if (S.profile !== m.ts || !m.user) return null
+  const u = ctx().users.get(m.user)
+  const name = userLabel(ctx(), m.user)
+  const self = m.user === ctx().selfId
+  return h(
+    'div',
+    { class: 'popover profile', onclick: (e) => e.stopPropagation() },
+    h(
+      'div',
+      { class: 'profile-head' },
+      avatar(m.user, name),
+      h(
+        'div',
+        { class: 'profile-text' },
+        h('div', { class: 'profile-name' }, name),
+        u?.realName && u.realName !== name ? h('div', { class: 'muted' }, u.realName) : null,
+        u?.title ? h('div', { class: 'muted' }, u.title) : null,
+        u ? h('div', { class: 'muted' }, '@' + u.handle) : null
+      )
+    ),
+    h(
+      'div',
+      { class: 'profile-actions' },
+      h('button', { class: 'btn primary', onclick: () => openDm(m.user) }, self ? 'Note per te' : 'Messaggio'),
+      h('button', { class: 'btn ghost', onclick: () => open(ws()?.url ? `${ws().url}team/${m.user}` : null) }, 'Apri in Slack')
+    )
+  )
+}
+
+function showProfile(e, m) {
+  e.stopPropagation()
+  if (!m.user) return
+  S.profile = S.profile === m.ts ? null : m.ts
+  S.emojiFor = null
+  render()
 }
 
 function editor() {
@@ -652,7 +914,7 @@ function editor() {
         keep: true,
         rows: 1,
         value: e.text,
-        'aria-label': 'Edit message',
+        'aria-label': 'Modifica messaggio',
         oninput: (ev) => {
           e.text = ev.target.value
           autoGrow(ev.target)
@@ -674,8 +936,8 @@ function editor() {
     h(
       'div',
       { class: 'edit-actions' },
-      h('button', { class: 'btn ghost', onclick: () => ((S.editing = null), render()) }, 'Cancel'),
-      h('button', { class: 'btn primary', disabled: busy() || !e.text.trim(), onclick: saveEdit }, 'Save')
+      h('button', { class: 'btn ghost', onclick: () => ((S.editing = null), render()) }, 'Annulla'),
+      h('button', { class: 'btn primary', disabled: busy() || !e.text.trim(), onclick: saveEdit }, 'Salva')
     )
   )
 }
@@ -686,39 +948,45 @@ function message(m, prev, { inThread = false } = {}) {
   const head = startsGroup(prev, m)
   if (isSystem(m)) return h('div', { class: 'system', key: `m-${m.ts}` }, h('span', {}, authorOf(m)), ' ', inlineNodes(parse(m.text.replace(/^<@[^>]+>\s*/, ''), c)[0]?.lines?.[0] ?? []))
   const isParent = m.threadTs === m.ts
+  const editing = S.editing?.ts === m.ts
   const actions = h(
     'div',
     { class: 'actions' },
-    !inThread ? iconButton('reply', 'Reply in thread', () => openThread(m.threadTs ?? m.ts)) : null,
-    mine ? iconButton('edit', 'Edit', () => startEdit(m)) : null,
-    mine ? iconButton('trash', 'Delete', () => ((S.confirmDelete = m.ts), (S.editing = null), render()), { cls: 'danger' }) : null,
-    iconButton('external', 'Open in Slack', () => open(archiveUrl(ws()?.url, S.conv?.channel, m.ts, m.threadTs)))
+    iconButton('smile', 'Aggiungi reazione', (e) => openEmoji(e, m)),
+    !inThread ? iconButton('reply', 'Rispondi nel thread', () => openThread(m.threadTs ?? m.ts)) : null,
+    mine ? iconButton('edit', 'Modifica', () => startEdit(m)) : null,
+    mine ? iconButton('trash', 'Elimina', () => ((S.confirmDelete = m.ts), (S.editing = null), render()), { cls: 'danger' }) : null,
+    iconButton('external', 'Apri in Slack', () => open(archiveUrl(ws()?.url, S.conv?.channel, m.ts, m.threadTs)))
   )
+  const person = (child, cls) =>
+    m.user ? h('button', { class: cls, title: 'Profilo', onclick: (e) => showProfile(e, m) }, child) : h('span', { class: cls }, child)
   return h(
     'div',
-    { class: `msg${head ? ' first' : ''}${S.editing?.ts === m.ts ? ' is-editing' : ''}`, key: `m-${m.ts}` },
-    h('div', { class: 'gutter' }, head ? avatar(m.user ?? m.botName, authorOf(m)) : h('span', { class: 'hover-time' }, clock(m.ts))),
+    { class: `msg${head ? ' first' : ''}${editing ? ' is-editing' : ''}${S.emojiFor === m.ts || S.profile === m.ts ? ' is-open' : ''}`, key: `m-${m.ts}` },
+    h('div', { class: 'gutter' }, head ? person(avatar(m.user ?? m.botName, authorOf(m)), 'avatar-btn') : h('span', { class: 'hover-time' }, clock(m.ts))),
     h(
       'div',
       { class: 'content' },
-      head ? h('div', { class: 'meta' }, h('span', { class: 'author' }, authorOf(m)), h('span', { class: 'time' }, clock(m.ts))) : null,
-      S.editing?.ts === m.ts ? editor() : h('div', { class: 'text' }, textOf(m), m.edited ? h('span', { class: 'edited' }, ' (edited)') : null),
+      head ? h('div', { class: 'meta' }, person(authorOf(m), 'author'), h('span', { class: 'time' }, clock(m.ts))) : null,
+      profileCard(m),
+      editing ? editor() : h('div', { class: 'text' }, textOf(m), m.edited ? h('span', { class: 'edited' }, ' (modificato)') : null),
       files(m),
       reactions(m),
+      emojiPicker(m),
       !inThread && isParent && m.replyCount
-        ? h('button', { class: 'replies', onclick: () => openThread(m.ts) }, `${m.replyCount} ${m.replyCount === 1 ? 'reply' : 'replies'}`)
+        ? h('button', { class: 'replies', onclick: () => openThread(m.ts) }, `${m.replyCount} ${m.replyCount === 1 ? 'risposta' : 'risposte'}`)
         : null,
       S.confirmDelete === m.ts
         ? h(
             'div',
             { class: 'confirm' },
-            h('span', {}, 'Delete this message?'),
-            h('button', { class: 'btn ghost', onclick: () => ((S.confirmDelete = null), render()) }, 'Cancel'),
-            h('button', { class: 'btn danger', disabled: busy(), onclick: () => remove(m) }, 'Delete')
+            h('span', {}, 'Eliminare questo messaggio?'),
+            h('button', { class: 'btn ghost', onclick: () => ((S.confirmDelete = null), render()) }, 'Annulla'),
+            h('button', { class: 'btn danger', disabled: busy(), onclick: () => remove(m) }, 'Elimina')
           )
         : null
     ),
-    S.editing?.ts === m.ts ? null : actions
+    editing ? null : actions
   )
 }
 
@@ -737,13 +1005,41 @@ function composer(placeholder, extra) {
   const key = draftKey()
   const field = 'compose:' + key
   const d = draft(key)
+  const files = attached(key)
+  const picker$ = h('input', {
+    type: 'file',
+    multiple: true,
+    class: 'hidden',
+    'aria-hidden': 'true',
+    onchange: (e) => {
+      addFiles(key, e.target.files)
+      e.target.value = ''
+    }
+  })
   return h(
     'div',
     { class: 'composer' },
+    files.length
+      ? h(
+          'div',
+          { class: 'attachments' },
+          files.map((x) =>
+            h(
+              'span',
+              { class: 'chip' },
+              icon('file'),
+              h('span', { class: 'chip-name' }, x.file.name || 'file'),
+              h('button', { class: 'chip-x', title: 'Togli', 'aria-label': `Togli ${x.file.name}`, disabled: S.sending, onclick: () => dropFile(key, x.id) }, icon('x'))
+            )
+          )
+        )
+      : null,
     h(
       'div',
       { class: 'compose-wrap' },
       picker(field),
+      picker$,
+      h('button', { class: 'clip', title: 'Allega file', 'aria-label': 'Allega file', disabled: S.sending, onclick: () => picker$.click() }, icon('clip')),
       h('textarea', {
         class: 'compose-field',
         key: field,
@@ -751,7 +1047,7 @@ function composer(placeholder, extra) {
         rows: 1,
         value: d.text,
         placeholder,
-        'aria-label': 'Message',
+        'aria-label': 'Messaggio',
         oninput: (e) => {
           d.text = e.target.value
           autoGrow(e.target)
@@ -764,12 +1060,24 @@ function composer(placeholder, extra) {
             void send()
           }
         },
+        // A pasted screenshot becomes an attachment, as in Slack.
+        onpaste: (e) => {
+          const pasted = e.clipboardData?.files
+          if (pasted && pasted.length) {
+            e.preventDefault()
+            addFiles(key, pasted)
+          }
+        },
         onclick: (e) => updatePick(e.target, field),
         onblur: () => closePickLater(field)
       }),
-      h('button', { class: 'send', title: 'Send (Enter)', 'aria-label': 'Send', disabled: S.sending || !d.text.trim(), onclick: send }, icon('send'))
+      h(
+        'button',
+        { class: 'send', title: 'Invia (Enter)', 'aria-label': 'Invia', disabled: S.sending || (!d.text.trim() && !files.length), onclick: send },
+        icon('send', S.sending ? 'spin' : '')
+      )
     ),
-    h('div', { class: 'hint' }, extra ?? null, h('span', { class: 'grow' }), 'Shift+Enter for a new line')
+    h('div', { class: 'hint' }, extra ?? null, h('span', { class: 'grow' }), S.sending && files.length ? 'Caricamento…' : 'Shift+Enter per andare a capo')
   )
 }
 
@@ -789,26 +1097,31 @@ function connectScreen() {
   })
   const step = (n, ...text) => h('li', {}, h('span', { class: 'n' }, String(n)), h('div', {}, text))
   const link = (url, label) => h('a', { href: '#', onclick: (e) => (e.preventDefault(), open(url)) }, label)
-  const back = S.workspaces?.length ? h('button', { class: 'back', onclick: () => go({ screen: 'home', team: S.nav.team ?? S.workspaces[0].teamId }) }, icon('back'), h('span', {}, 'Back')) : null
+  const back = S.workspaces?.length ? h('button', { class: 'back', onclick: () => go({ screen: 'home', team: S.nav.team ?? S.workspaces[0].teamId }) }, icon('back'), h('span', {}, 'Indietro')) : null
   return page(
     back,
     h(
       'div',
       { class: 'connect' },
-      h('h1', {}, S.workspaces?.length ? 'Add a workspace' : 'Connect Slack'),
-      h('p', { class: 'lead' }, 'One token per workspace. The plugin checks it with Slack, then keeps it in your keychain (in the plugin\'s own storage when the machine has none).'),
+      h('h1', {}, S.workspaces?.length ? 'Aggiungi un workspace' : 'Collega Slack'),
+      h('p', { class: 'lead' }, 'Un token per workspace. Il plugin lo controlla con Slack, poi lo tiene nel portachiavi (nello storage del plugin se il computer non ne ha uno).'),
       input,
-      h('button', { class: 'btn primary wide', disabled: busy(), onclick: () => connect(S.token) }, busy() ? 'Checking…' : 'Connect'),
+      h('button', { class: 'btn primary wide', disabled: busy(), onclick: () => connect(S.token) }, busy() ? 'Controllo…' : 'Collega'),
       h(
         'ol',
         { class: 'how' },
-        step(1, 'Open ', link('https://api.slack.com/apps?new_app=1', 'api.slack.com/apps'), ', choose ', h('b', {}, 'From a manifest'), ' and the workspace.'),
-        step(2, 'Paste slack-app-manifest.json from this plugin, then ', h('b', {}, 'Create'), '.'),
-        step(3, h('b', {}, 'Install to Workspace'), ', allow, and copy the ', h('b', {}, 'User OAuth Token'), ' (xoxp-).'),
-        step(4, 'Paste it above. Do the same for each workspace: ', h('b', {}, 'one app per workspace'), ', or Slack slows reading to one call a minute.')
+        step(1, 'Apri ', link('https://api.slack.com/apps?new_app=1', 'api.slack.com/apps'), ', scegli ', h('b', {}, 'From a manifest'), ' e il workspace.'),
+        step(2, 'Incolla slack-app-manifest.json di questo plugin, poi ', h('b', {}, 'Create'), '.'),
+        step(3, h('b', {}, 'Install to Workspace'), ', consenti, e copia lo ', h('b', {}, 'User OAuth Token'), ' (xoxp-).'),
+        step(4, 'Incollalo qui sopra. Rifai per ogni workspace: ', h('b', {}, 'un’app per workspace'), ', altrimenti Slack rallenta la lettura a una chiamata al minuto.')
       )
     )
   )
+}
+
+function badge(n, mention) {
+  if (!n) return null
+  return h('span', { class: `badge${mention ? ' hot' : ''}` }, n > 99 ? '99+' : String(n))
 }
 
 function wsMenu() {
@@ -822,21 +1135,60 @@ function wsMenu() {
         { class: 'item', onclick: () => switchTeam(w.teamId) },
         avatar(w.teamId, w.name, true),
         h('span', { class: 'grow' }, w.name),
+        badge(S.totals[w.teamId]?.unread ?? 0, (S.totals[w.teamId]?.mentions ?? 0) > 0),
         w.teamId === S.nav.team ? icon('check') : null
       )
     ),
     h('div', { class: 'sep' }),
-    h('button', { class: 'item', onclick: () => go({ screen: 'add', team: S.nav.team }) }, icon('plus'), h('span', { class: 'grow' }, 'Add workspace')),
-    ws() ? h('button', { class: 'item danger', onclick: () => disconnect(S.nav.team) }, icon('x'), h('span', { class: 'grow' }, `Disconnect ${ws().name}`)) : null
+    h('button', { class: 'item', onclick: () => go({ screen: 'add', team: S.nav.team }) }, icon('plus'), h('span', { class: 'grow' }, 'Aggiungi workspace')),
+    ws() ? h('button', { class: 'item danger', onclick: () => disconnect(S.nav.team) }, icon('x'), h('span', { class: 'grow' }, `Scollega ${ws().name}`)) : null
   )
 }
 
-function convRow(c, title) {
+function convRow(c, title, unread) {
   return h(
     'button',
-    { class: `row${c.kind === 'dm' || c.kind === 'group' ? ' dm' : ''}`, key: `c-${c.id}`, onclick: () => openConv(c.id) },
+    { class: `row${c.kind === 'dm' || c.kind === 'group' ? ' dm' : ''}${unread ? ' unread' : ''}`, key: `c-${c.id}`, onclick: () => openConv(c.id) },
     convIcon(c),
-    h('span', { class: 'name' }, title)
+    h('span', { class: 'name' }, title),
+    unread ? badge(unread.count, unread.mention) : null
+  )
+}
+
+function personRow(u) {
+  return h('button', { class: 'row dm', key: `u-${u.id}`, onclick: () => openDm(u.id) }, avatar(u.id, u.label, true), h('span', { class: 'name' }, u.label), u.realName && u.realName !== u.label ? h('span', { class: 'row-sub' }, u.realName) : null)
+}
+
+/** A row of "Nuovi" or "Thread": who and what, when, how many. */
+function activityRow(item) {
+  const c = ctx()
+  const conv = convOf(item.channel)
+  const title = conv ? (conv.kind === 'channel' || conv.kind === 'private' ? '#' + conv.name : convTitle(c, conv)) : item.channel
+  const who = item.preview.user ? userLabel(c, item.preview.user) : item.preview.botName ?? ''
+  const text = preview(item.preview.text, c) || 'File o allegato'
+  return h(
+    'button',
+    { class: `activity${item.mention ? ' hot' : ''}`, key: `a-${item.channel}-${item.threadTs ?? ''}`, onclick: () => openActivity(item) },
+    item.threadTs ? h('span', { class: 'kind' }, icon('thread')) : conv ? convIcon(conv) : h('span', { class: 'kind' }, icon('hash')),
+    h(
+      'span',
+      { class: 'activity-text' },
+      h('span', { class: 'activity-title' }, item.threadTs ? `Thread in ${title}` : title, h('span', { class: 'activity-time' }, clock(item.latestTs))),
+      h('span', { class: 'activity-preview' }, who && conv?.kind !== 'dm' ? `${who}: ${text}` : text)
+    ),
+    badge(item.count, item.mention)
+  )
+}
+
+function sectionHead(key, label, iconName, count) {
+  const folded = Boolean(S.folded[key])
+  return h(
+    'button',
+    { class: `section fold${folded ? ' folded' : ''}`, 'aria-expanded': String(!folded), onclick: () => fold(key) },
+    h('span', { class: 'caret' }, icon('right')),
+    icon(iconName),
+    h('span', { class: 'grow' }, label),
+    count ? h('span', { class: 'section-count' }, String(count)) : null
   )
 }
 
@@ -846,12 +1198,14 @@ function homeScreen() {
   const head = [
     h(
       'button',
-      { class: 'ws-btn', 'aria-label': 'Switch workspace', onclick: (e) => (e.stopPropagation(), (S.menu = !S.menu), render()) },
+      { class: 'ws-btn', 'aria-label': 'Cambia workspace', onclick: (e) => (e.stopPropagation(), (S.menu = !S.menu), render()) },
       h('span', { class: 'ws-name' }, w?.name ?? 'Slack'),
+      othersUnread() ? h('span', { class: 'dot', title: 'Novità in un altro workspace' }) : null,
       icon('chevron')
     ),
     h('div', { class: 'spacer' }),
-    iconButton('refresh', 'Refresh', () => loadTeam(true), { disabled: busy(), spin: busy() }),
+    iconButton('compose', 'Nuovo messaggio', () => root.querySelector('[data-k="filter"]')?.focus()),
+    iconButton('refresh', 'Aggiorna', () => (loadTeam(true), loadActivity(S.nav.team)), { disabled: busy(), spin: busy() }),
     wsMenu()
   ]
   const body = [
@@ -863,9 +1217,10 @@ function homeScreen() {
         key: 'filter',
         keep: true,
         value: S.query,
-        placeholder: 'Find a channel or person',
-        'aria-label': 'Filter',
-        oninput: (e) => ((S.query = e.target.value), render())
+        placeholder: 'Cerca canali e persone',
+        'aria-label': 'Cerca',
+        oninput: (e) => ((S.query = e.target.value), render()),
+        onkeydown: (e) => e.key === 'Escape' && ((S.query = ''), render())
       })
     )
   ]
@@ -874,44 +1229,60 @@ function homeScreen() {
     return page(head, body)
   }
   const c = ctx()
+  const unread = unreadByChannel()
   const { channels, dms } = sections(c, t.convs, S.query)
-  if (!S.query.trim()) {
-    const byId = new Map(t.convs.map((x) => [x.id, x]))
-    const rec = recent().map((id) => byId.get(id)).filter(Boolean)
-    if (rec.length) body.push(h('div', { class: 'section' }, 'Recent'), rec.map((x) => convRow(x, convTitle(c, x))))
+  if (S.query.trim()) {
+    const found = people(c, t.convs, S.query)
+    if (channels.length) body.push(h('div', { class: 'section' }, 'Canali'), channels.map((x) => convRow(x.conv, x.title, unread.get(x.conv.id))))
+    if (dms.length) body.push(h('div', { class: 'section' }, 'Messaggi diretti'), dms.map((x) => convRow(x.conv, x.title, unread.get(x.conv.id))))
+    if (found.length) body.push(h('div', { class: 'section' }, 'Persone'), found.map(personRow))
+    if (!channels.length && !dms.length && !found.length) body.push(h('div', { class: 'empty' }, 'Nessun risultato.'))
+    return page(head, body, homeFoot())
   }
-  if (channels.length) body.push(h('div', { class: 'section' }, 'Channels'), channels.map((x) => convRow(x.conv, x.title)))
-  if (dms.length) body.push(h('div', { class: 'section' }, 'Direct messages'), dms.map((x) => convRow(x.conv, x.title)))
-  if (!channels.length && !dms.length) body.push(h('div', { class: 'empty' }, S.query ? 'Nothing matches.' : 'No conversations.'))
-  return page(head, body, [h('span', { class: 'grow' }, w ? `${w.userName} · ${w.storedIn === 'keychain' ? 'token in keychain' : 'token in plugin storage'}` : '')])
+  const a = S.activity.get(S.nav.team)
+  if (a?.convs.length) body.push(h('div', { class: 'section hot' }, 'Nuovi'), a.convs.map(activityRow))
+  if (a?.threads.length) body.push(h('div', { class: 'section' }, 'Thread'), a.threads.map(activityRow))
+  body.push(sectionHead('channels', 'Canali', 'hash', 0))
+  if (!S.folded.channels) body.push(channels.map((x) => convRow(x.conv, x.title, unread.get(x.conv.id))))
+  body.push(sectionHead('dms', 'Messaggi diretti', 'reply', 0))
+  if (!S.folded.dms) body.push(dms.map((x) => convRow(x.conv, x.title, unread.get(x.conv.id))))
+  return page(head, body, homeFoot())
+}
+
+function homeFoot() {
+  const a = S.activity.get(S.nav.team)
+  let text = 'Cerco i messaggi nuovi…'
+  if (a?.error) text = `Notifiche ferme: ${a.error}`
+  else if (a?.checkedAt) text = `Notifiche controllate alle ${clock(String(Math.floor(a.checkedAt / 1000)))}`
+  return [h('span', { class: `grow${a?.error ? ' bad' : ''}`, title: text }, text)]
 }
 
 function convScreen() {
   const c = convOf(S.nav.channel)
-  const title = c ? convTitle(ctx(), c) : 'Conversation'
+  const title = c ? convTitle(ctx(), c) : 'Conversazione'
   const conv = S.conv
   const head = [
     h('button', { class: 'back', onclick: () => go({ screen: 'home', team: S.nav.team }) }, icon('back')),
     c ? convIcon(c) : null,
     h('span', { class: 'title' }, title),
     h('div', { class: 'spacer' }),
-    iconButton('refresh', 'Refresh', () => refreshConv(), { disabled: busy(), spin: busy() }),
-    iconButton('external', 'Open in Slack', () => open(archiveUrl(ws()?.url, S.nav.channel)))
+    iconButton('refresh', 'Aggiorna', () => refreshConv(), { disabled: busy(), spin: busy() }),
+    iconButton('external', 'Apri in Slack', () => open(archiveUrl(ws()?.url, S.nav.channel)))
   ]
   const body = []
   if (!conv?.loaded) body.push(h('div', { class: 'skeleton' }), h('div', { class: 'skeleton' }))
   else {
-    if (conv.hasMore) body.push(h('button', { class: 'older', disabled: busy(), onclick: loadOlder }, 'Load older messages'))
-    else body.push(h('div', { class: 'start' }, `This is the start of ${c?.kind === 'dm' ? 'your conversation with ' : ''}${title}.`))
+    if (conv.hasMore) body.push(h('button', { class: 'older', disabled: busy(), onclick: loadOlder }, 'Carica messaggi più vecchi'))
+    else body.push(h('div', { class: 'start' }, `Questo è l’inizio di ${c?.kind === 'dm' ? 'la conversazione con ' : ''}${title}.`))
     body.push(messageList(conv.messages))
   }
-  const placeholder = c && (c.kind === 'channel' || c.kind === 'private') ? `Message #${c.name}` : `Message ${title}`
+  const placeholder = c && (c.kind === 'channel' || c.kind === 'private') ? `Scrivi in #${c.name}` : `Scrivi a ${title}`
   return page(head, body, composer(placeholder), 'messages')
 }
 
 function threadScreen() {
   const c = convOf(S.nav.channel)
-  const title = c ? convTitle(ctx(), c) : 'conversation'
+  const title = c ? convTitle(ctx(), c) : 'conversazione'
   const thread = S.thread
   const d = draft(draftKey())
   const where = c && (c.kind === 'channel' || c.kind === 'private') ? `#${c.name}` : title
@@ -919,15 +1290,15 @@ function threadScreen() {
     h('button', { class: 'back', onclick: backToConv }, icon('back')),
     h('span', { class: 'title' }, 'Thread', h('span', { class: 'sub' }, where)),
     h('div', { class: 'spacer' }),
-    iconButton('refresh', 'Refresh', () => refreshThread(), { disabled: busy(), spin: busy() }),
-    iconButton('external', 'Open in Slack', () => open(archiveUrl(ws()?.url, S.nav.channel, S.nav.thread, S.nav.thread)))
+    iconButton('refresh', 'Aggiorna', () => refreshThread(), { disabled: busy(), spin: busy() }),
+    iconButton('external', 'Apri in Slack', () => open(archiveUrl(ws()?.url, S.nav.channel, S.nav.thread, S.nav.thread)))
   ]
   const body = []
   if (!thread?.loaded) body.push(h('div', { class: 'skeleton' }), h('div', { class: 'skeleton' }))
   else {
     const [parent, ...replies] = thread.messages
     if (parent) body.push(message(parent, null, { inThread: true }))
-    body.push(h('div', { class: 'divider' }, h('span', {}, replies.length ? `${replies.length} ${replies.length === 1 ? 'reply' : 'replies'}` : 'No replies yet')))
+    body.push(h('div', { class: 'divider' }, h('span', {}, replies.length ? `${replies.length} ${replies.length === 1 ? 'risposta' : 'risposte'}` : 'Ancora nessuna risposta')))
     let prev = null
     for (const m of replies) {
       body.push(message(m, prev, { inThread: true }))
@@ -938,9 +1309,9 @@ function threadScreen() {
     'label',
     { class: 'also' },
     h('input', { type: 'checkbox', checked: d.broadcast, onchange: (e) => (d.broadcast = e.target.checked) }),
-    `Also send to ${where}`
+    `Invia anche in ${where}`
   )
-  return page(head, body, composer('Reply…', broadcast), 'messages')
+  return page(head, body, composer('Rispondi…', broadcast), 'messages')
 }
 
 // ---------- render, keeping focus and scroll ----------
@@ -1008,10 +1379,12 @@ function render() {
   }
 }
 
-// A click anywhere else closes the workspace menu.
+// A click anywhere else closes the workspace menu, the profile card and the emoji picker.
 document.addEventListener('click', () => {
-  if (S.menu) {
+  if (S.menu || S.profile || S.emojiFor) {
     S.menu = false
+    S.profile = null
+    S.emojiFor = null
     render()
   }
 })
@@ -1029,6 +1402,16 @@ setInterval(async () => {
     polling = false
   }
 }, POLL_MS)
+
+orca.plugin.on('activity.changed', ({ activity, totals }) => {
+  S.activity.set(activity.teamId, activity)
+  S.totals = totals
+  // The open conversation is being read: its new messages are not "new" for you.
+  if (S.nav.screen === 'conv' && S.conv?.loaded && activity.teamId === S.nav.team && activity.convs.some((x) => x.channel === S.nav.channel)) {
+    void refreshConv(true)
+  }
+  render()
+})
 
 orca.plugin.on('ws.changed', ({ workspaces }) => {
   for (const id of S.teams.keys()) if (!workspaces.some((w) => w.teamId === id)) S.teams.delete(id)
