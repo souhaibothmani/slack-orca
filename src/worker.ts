@@ -620,7 +620,25 @@ export default function activate(orca: OrcaWorkerApi): void {
     await orca.storage.set(`history.${teamId}`, cache as unknown as never).catch((e) => orca.log(`history cache not saved: ${(e as Error).message}`))
   }
 
-  orca.panels.handle('history.load', async ({ teamId, channel, before, cached }): Promise<HistoryPage | null> => {
+  /**
+   * Where the person had read up to before opening a chat: the plugin's mark, Slack's (from the
+   * last search) and, asked now, Slack's own last_read when it gives one. Null when none is known.
+   */
+  async function readMarkOf(teamId: string, key: string, channel: string): Promise<string | null> {
+    const state = await getState(teamId)
+    let mark = state.seen[channel] || ''
+    const known = slackRead.get(teamId)?.get(channel)?.ts
+    if (known) mark = maxTs(mark || undefined, known)
+    try {
+      const last = (await slack(key, 'conversations.info', { channel })).channel?.last_read
+      if (isTs(last)) mark = maxTs(mark || undefined, last)
+    } catch {
+      // Without Slack's answer the plugin's mark is enough.
+    }
+    return mark || null
+  }
+
+  orca.panels.handle('history.load', async ({ teamId, channel, before, cached, readMark }): Promise<HistoryPage | null> => {
     if (!isId(channel)) throw fail('invalid_params', 'Unknown conversation.')
     if (before !== undefined && !isTs(before)) throw fail('invalid_params', 'Bad message time.')
     const key = await token(teamId)
@@ -629,12 +647,13 @@ export default function activate(orca: OrcaWorkerApi): void {
       const page = (await historyCache(teamId))[channel]
       return page ? { messages: page.messages, hasMore: page.hasMore, users: [] } : null
     }
+    const lastRead = readMark && !before ? await readMarkOf(teamId, key, channel) : undefined
     const raw = await slack(key, 'conversations.history', { channel, limit: 50, latest: before })
     const selfId = selfOf(teamId, await list())
     const messages = ((raw.messages as Raw[]) ?? []).map((m) => toMessage(m, selfId)).reverse()
     const hasMore = Boolean(raw.has_more)
     if (!before) await keepHistory(teamId, channel, { messages, hasMore })
-    return { messages, hasMore, users: await missingUsers(teamId, key, messages) }
+    return { messages, hasMore, users: await missingUsers(teamId, key, messages), ...(lastRead !== undefined ? { lastRead } : {}) }
   })
 
   // ---------- members and profile pictures ----------

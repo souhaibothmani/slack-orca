@@ -497,3 +497,11 @@ export const MANIFEST = {
 }
 
 export const MANIFEST_TEXT = JSON.stringify(MANIFEST, null, 2)
+
+/** The first message after the read mark that someone else wrote: the "New messages" line goes
+ *  before it. Null when there is no mark or nothing new. */
+export function firstUnread(messages, lastRead, selfId) {
+  if (!lastRead) return null
+  const m = messages.find((x) => cmpTs(x.ts, lastRead) > 0 && x.user !== selfId && !SYSTEM.has(x.subtype))
+  return m ? m.ts : null
+}

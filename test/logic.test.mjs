@@ -221,3 +221,16 @@ test('the manifest shown in Connect is the one in slack-app-manifest.json', asyn
   assert.deepEqual(L.MANIFEST, file)
   assert.deepEqual(JSON.parse(L.MANIFEST_TEXT), file)
 })
+
+test('firstUnread: the first message by someone else after the read mark', () => {
+  const msgs = [
+    { ts: '10.000001', user: 'U2', subtype: null },
+    { ts: '11.000001', user: 'U1', subtype: null },
+    { ts: '12.000001', user: 'U3', subtype: 'channel_join' },
+    { ts: '13.000001', user: 'U3', subtype: null }
+  ]
+  assert.equal(L.firstUnread(msgs, '10.000001', 'U1'), '13.000001')
+  assert.equal(L.firstUnread(msgs, '9.000001', 'U1'), '10.000001')
+  assert.equal(L.firstUnread(msgs, '13.000001', 'U1'), null)
+  assert.equal(L.firstUnread(msgs, null, 'U1'), null)
+})

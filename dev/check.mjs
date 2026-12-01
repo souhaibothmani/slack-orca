@@ -114,6 +114,10 @@ await page.click('.activity >> text=#web-dev')
 await page.waitForSelector('text=Thanks!')
 await page.waitForSelector('.thumb img')
 await page.waitForSelector('img.avatar')
+// The "New messages" line sits right before the first message after the read mark.
+await page.waitForSelector('.new-line')
+const afterLine = await page.locator('.new-line + .msg .text').first().textContent()
+if (!afterLine?.startsWith('Thanks!')) fail('New messages line in the wrong place: ' + afterLine)
 await snap('4-conversation')
 
 // The image opens over the whole panel; Esc closes it.

@@ -8,6 +8,7 @@ import {
   clock,
   cmpTs,
   convTitle,
+  firstUnread,
   dayLabel,
   decode,
   emoji,
@@ -436,8 +437,13 @@ async function openConv(channel) {
   const key = convKey(channel)
   const fresh = S.conv?.key !== key
   if (fresh) S.conv = { key, channel, messages: [], hasMore: false, loaded: false }
-  // Opening it again reads it again (an earlier mark may not have reached Slack).
-  else S.conv.marked = null
+  // Opening it again reads it again (an earlier mark may not have reached Slack), and the
+  // "New messages" line is drawn again from where you had read.
+  else {
+    S.conv.marked = null
+    S.conv.fetched = false
+    S.conv.newFrom = null
+  }
   S.thread = null
   S.scroll = 'bottom'
   go({ screen: 'conv', team: S.nav.team, channel })
@@ -492,9 +498,15 @@ const refreshConv = single(async (quiet = false) => {
   const conv = S.conv
   if (!conv) return
   const [teamId, channel] = conv.key.split(':')
-  const answer = await run(() => request('history.load', { teamId, channel }), quiet)
+  // The first answer after opening also says where you had read up to.
+  const first = !conv.fetched
+  const answer = await run(() => request('history.load', { teamId, channel, ...(first ? { readMark: true } : {}) }), quiet)
   if (!answer || S.conv !== conv) return
   addUsers(teamId, answer.users)
+  if (first) {
+    conv.fetched = true
+    conv.newFrom = firstUnread(answer.messages, answer.lastRead ?? null, ctx().selfId)
+  }
   const merged = conv.loaded ? mergeLatest(conv.messages, answer.messages, answer.hasMore) : { messages: answer.messages, reset: true }
   conv.messages = merged.messages
   if (merged.reset) {
@@ -1196,12 +1208,15 @@ function message(m, prev, { inThread = false } = {}) {
   )
 }
 
-function messageList(messages, opts) {
+function messageList(messages, opts, newFrom = null) {
   const out = []
   let prev = null
   for (const m of messages) {
     if (!prev || !sameDay(prev.ts, m.ts)) out.push(h('div', { class: 'day' }, h('span', {}, dayLabel(m.ts))))
-    out.push(message(m, prev && sameDay(prev.ts, m.ts) ? prev : null, opts))
+    const isNew = newFrom && m.ts === newFrom
+    if (isNew) out.push(h('div', { class: 'new-line', key: 'new-line' }, h('span', {}, 'New messages')))
+    // After the line, the author shows again, as in Slack.
+    out.push(message(m, prev && !isNew && sameDay(prev.ts, m.ts) ? prev : null, opts))
     prev = m
   }
   return out
@@ -1620,7 +1635,7 @@ function convScreen() {
   else {
     if (conv.hasMore) body.push(h('button', { class: 'older', disabled: busy(), onclick: loadOlder }, 'Load older messages'))
     else body.push(h('div', { class: 'start' }, `This is the start of ${c?.kind === 'dm' ? 'your conversation with ' : ''}${title}.`))
-    body.push(messageList(conv.messages))
+    body.push(messageList(conv.messages, undefined, conv.newFrom))
   }
   const placeholder = c && (c.kind === 'channel' || c.kind === 'private') ? `Message #${c.name}` : `Message ${title}`
   return page(head, body, composer(placeholder), 'messages')

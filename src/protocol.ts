@@ -13,7 +13,7 @@ declare module 'orca' {
     'team.load': { input: { teamId: string; fresh?: boolean }; output: TeamData }
     /** One page of a conversation, oldest first. No `before` = the newest page. `cached`: the copy
      *  kept from last time, without asking Slack (null when there is none). */
-    'history.load': { input: { teamId: string; channel: string; before?: string; cached?: boolean }; output: HistoryPage | null }
+    'history.load': { input: { teamId: string; channel: string; before?: string; cached?: boolean; readMark?: boolean }; output: HistoryPage | null }
     /** Who is in a conversation (up to 1,000; `more` when there are more). */
     'conv.members': { input: { teamId: string; channel: string }; output: { ids: string[]; more: boolean; users: SlackUser[] } }
     /** Profile pictures as data: URLs, up to 40 per call; people without one, or past the answer's
@@ -169,4 +169,6 @@ export type HistoryPage = {
   hasMore: boolean
   /** People in these messages missing from team.load (other orgs, new joiners). */
   users: SlackUser[]
+  /** With `readMark`: read up to here before this open (the "New messages" line), null if unknown. */
+  lastRead?: string | null
 }

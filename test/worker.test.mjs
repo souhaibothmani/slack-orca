@@ -734,3 +734,14 @@ test('a big file in many small pieces arrives whole', async () => {
   assert.equal(calls.find((c) => c.method === 'FILE POST').size, size)
   await assert.rejects(ask('upload.chunk', { uploadId: 'ffffffff-6', index: 400, data: 'AAAA' }), (e) => e.code === 'invalid_params')
 })
+
+test('opening a chat says where it was read up to: the plugin mark or Slack\'s, the newer one', async () => {
+  const { ask } = fakeOrca()
+  await ask('ws.connect', { token: 'xoxp-acme' })
+  assert.equal((await ask('history.load', { teamId: 'T1', channel: 'C1', readMark: true })).lastRead, null)
+  slackState.lastRead = { C1: '2.000002' }
+  assert.equal((await ask('history.load', { teamId: 'T1', channel: 'C1', readMark: true })).lastRead, '2.000002')
+  await ask('conv.read', { teamId: 'T1', channel: 'C1', ts: '3.000003' })
+  assert.equal((await ask('history.load', { teamId: 'T1', channel: 'C1', readMark: true })).lastRead, '3.000003')
+  assert.equal((await ask('history.load', { teamId: 'T1', channel: 'C1' })).lastRead, undefined, 'only asked on open')
+})

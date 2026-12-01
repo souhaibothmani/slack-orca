@@ -71,10 +71,12 @@ const answers = {
   },
   'ws.disconnect': ({ teamId }) => ((workspaces = workspaces.filter((w) => w.teamId !== teamId)), { workspaces }),
   'team.load': ({ teamId }) => teams[teamId],
-  'history.load': ({ channel, before, cached }) => {
+  'history.load': ({ channel, before, cached, readMark }) => {
     if (cached) return (window.__seenCache ||= new Set()).has(channel) ? { messages: (history[channel] ?? []).slice(), hasMore: false, users: [] } : null
     if (!before) window.__seenCache = (window.__seenCache || new Set()).add(channel)
-    return { messages: before ? [] : (history[channel] ?? []).slice(), hasMore: channel === 'C2' && !before, users: [] }
+    // web-dev was read up to Sofia's question: the plan is yours, so the line goes before Pat's thanks.
+    const lastRead = readMark ? (channel === 'C2' ? history.C2[5]?.ts ?? null : null) : undefined
+    return { messages: before ? [] : (history[channel] ?? []).slice(), hasMore: channel === 'C2' && !before, users: [], ...(lastRead !== undefined ? { lastRead } : {}) }
   },
   'conv.members': () => ({ ids: ['U1', 'U2', 'U3', 'U4'], more: false, users: [] }),
   // Robin and Sofia have a picture; the others keep their initials.
