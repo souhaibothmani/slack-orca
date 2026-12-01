@@ -89,8 +89,11 @@ const answers = {
   'message.send': (p) => {
     const msg = m(`${now}.${String(900 + ++n).padStart(6, '0')}`, 'U1', p.text, p.threadTs ? { threadTs: p.threadTs } : {})
     window.__sent = (window.__sent || []).concat([p])
-    if (p.threadTs) threads[p.threadTs] = [...(threads[p.threadTs] ?? []), msg]
-    else (history[p.channel] ||= []).push(msg)
+    // As Slack: the history lists a new message only after a moment.
+    setTimeout(() => {
+      if (p.threadTs) threads[p.threadTs] = [...(threads[p.threadTs] ?? []), msg]
+      else (history[p.channel] ||= []).push(msg)
+    }, 1200)
     return { message: msg }
   },
   'message.edit': (p) => {
@@ -118,7 +121,9 @@ const answers = {
   'upload.chunk': (p) => ((window.__chunks = (window.__chunks || []).concat([p.uploadId])), { ok: true }),
   'upload.send': (p) => {
     window.__uploads = (window.__uploads || []).concat([p])
-    ;(history[p.channel] ||= []).push(m(`${now}.${String(950 + ++n).padStart(6, '0')}`, 'U1', p.text ?? '', { files: p.files.map((f) => ({ name: f.name, url: null, thumb: null, width: 0, height: 0 })) }))
+    const real = m(`${Math.floor(Date.now() / 1000)}.${String(950 + ++n).padStart(6, '0')}`, 'U1', p.text ?? '', { files: p.files.map((f) => ({ name: f.name, url: null, thumb: null, full: null, width: 0, height: 0 })) })
+    // A file message shows up in Slack's history even later.
+    setTimeout(() => (history[p.channel] ||= []).push(real), 2500)
     return { ok: true }
   },
   'message.delete': (p) => {

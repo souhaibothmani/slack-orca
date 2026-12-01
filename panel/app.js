@@ -531,7 +531,7 @@ const refreshConv = single(async (quiet = false) => {
     conv.newAbove = Boolean(conv.newFrom && answer.hasMore && oldest && cmpTs(oldest.ts, answer.lastRead) > 0)
   }
   const merged = conv.loaded ? mergeLatest(conv.messages, answer.messages, answer.hasMore) : { messages: answer.messages, reset: true }
-  conv.messages = merged.messages
+  conv.messages = withLocal(conv.key, merged.messages)
   if (merged.reset) {
     conv.hasMore = answer.hasMore
     // The list was replaced: a scroll position into the old one means nothing.
@@ -577,7 +577,7 @@ const refreshThread = single(async (quiet = false) => {
   const answer = await run(() => request('thread.load', { teamId, channel, ts }), quiet)
   if (!answer || S.thread !== thread) return
   addUsers(teamId, answer.users)
-  thread.messages = answer.messages
+  thread.messages = withLocal(thread.key, answer.messages)
   thread.hasMore = answer.hasMore
   thread.loaded = true
   render()
@@ -656,6 +656,32 @@ async function uploadAll(teamId, channel, threadTs, text, list) {
   return request('upload.send', { teamId, channel, ...(threadTs ? { threadTs } : {}), ...(text ? { text } : {}), files }, { timeoutMs: 120_000 })
 }
 
+/**
+ * Messages sent from here, shown at once and kept until Slack's history has them: Slack can take
+ * a moment (files longer), and a refresh in between must not make them vanish. key -> entries.
+ */
+const sentLocal = new Map()
+const LOCAL_MS = 20_000
+
+function keepLocal(key, message, startedAt) {
+  sentLocal.set(key, [...(sentLocal.get(key) ?? []), { message, startedAt, at: Date.now() }])
+}
+
+/** Adds the local messages Slack does not list yet; drops those it lists, or that are too old. */
+function withLocal(key, messages) {
+  const self = ctx().selfId
+  const live = (sentLocal.get(key) ?? []).filter((p) => {
+    if (Date.now() - p.at > LOCAL_MS) return false
+    if (!p.message.pending) return !messages.some((m) => m.ts === p.message.ts)
+    // An upload: done once a message of yours with files, sent after it started, is listed.
+    return !messages.some((m) => m.user === self && m.files.length && Number(m.ts.split('.')[0]) >= p.startedAt - 2)
+  })
+  if (live.length) sentLocal.set(key, live)
+  else sentLocal.delete(key)
+  const extra = live.map((p) => p.message).filter((m) => !messages.some((x) => x.ts === m.ts))
+  return extra.length ? [...messages, ...extra].sort((a, b) => cmpTs(a.ts, b.ts)) : messages
+}
+
 async function send() {
   const key = draftKey()
   const d = draft(key)
@@ -674,6 +700,28 @@ async function send() {
         : request('message.send', { teamId, channel, text, ...(threadTs ? { threadTs, broadcast: d.broadcast } : {}) })
     )
     if (!answer) return
+    // Shown at once: the message Slack answered with, or for files a "Sending…" stand-in.
+    const startedAt = Math.floor(Date.now() / 1000)
+    const local = files.length
+      ? {
+          ts: `${startedAt}.999999`,
+          user: ctx().selfId,
+          botName: null,
+          text: text,
+          threadTs: threadTs ?? null,
+          replyCount: 0,
+          subtype: null,
+          edited: false,
+          pending: true,
+          files: files.map((x) => ({ name: `${x.file.name || 'file'} (sending…)`, url: null, thumb: null, full: null, width: 0, height: 0 })),
+          reactions: []
+        }
+      : answer.message
+    if (local) {
+      keepLocal(key, local, startedAt)
+      const target = threadTs ? S.thread : S.conv
+      if (target && (threadTs ? S.thread?.key : S.conv?.key) === key) target.messages = withLocal(key, target.messages)
+    }
     if (files.length) S.attach.delete(key)
     // Cleared only now: a failed send keeps what was typed.
     if (d.text === sent) {
@@ -685,8 +733,13 @@ async function send() {
       if (field) field.value = ''
     }
     S.scroll = 'bottom'
-    if (threadTs) await refreshThread(true)
-    else await refreshConv(true)
+    render()
+    // Slack lists a new message after a moment (a file later): ask again a little after.
+    const refresh = () => (threadTs ? refreshThread(true) : refreshConv(true))
+    setTimeout(refresh, 1500)
+    setTimeout(refresh, 4000)
+    if (files.length) setTimeout(refresh, 8000)
+    await refresh()
   } finally {
     S.sending = false
     render()
@@ -1282,7 +1335,7 @@ function message(m, prev, { inThread = false } = {}) {
     m.user ? h('button', { class: cls, title: 'Profile', onclick: (e) => showProfile(e, m) }, child) : h('span', { class: cls }, child)
   return h(
     'div',
-    { class: `msg${head ? ' first' : ''}${editing ? ' is-editing' : ''}${S.emojiFor === m.ts || S.profile === m.ts ? ' is-open' : ''}`, key: `m-${m.ts}` },
+    { class: `msg${head ? ' first' : ''}${m.pending ? ' pending' : ''}${editing ? ' is-editing' : ''}${S.emojiFor === m.ts || S.profile === m.ts ? ' is-open' : ''}`, key: `m-${m.ts}` },
     h('div', { class: 'gutter' }, head ? person(avatar(m.user ?? m.botName, authorOf(m)), 'avatar-btn') : h('span', { class: 'hover-time' }, clock(m.ts))),
     h(
       'div',
@@ -1319,7 +1372,7 @@ function message(m, prev, { inThread = false } = {}) {
           )
         : null
     ),
-    editing ? null : actions
+    editing || m.pending ? null : actions
   )
 }
 

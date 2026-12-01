@@ -211,7 +211,10 @@ const first = (await get('__sent'))[0]
 if (first?.text !== 'hi <@U2> and <#C1> <!here> \nline two') fail('sent text: ' + JSON.stringify(first?.text))
 if ((await page.inputValue(compose)) !== '') fail('composer not cleared after send')
 if ((await focused()) !== 'Message') fail('composer lost focus after send')
-if (!(await page.isVisible('.msg >> text=line two'))) fail('sent message not shown')
+if (!(await page.isVisible('.msg >> text=line two'))) fail('sent message not shown at once')
+// Slack lists it 1.2 s later: still there after the refreshes, and only once.
+await page.waitForTimeout(2000)
+if ((await page.locator('.msg >> text=line two').count()) !== 1) fail('sent message missing or doubled after the refresh')
 
 // Drag a screenshot onto the chat: the drop frame shows, the file becomes an attachment.
 const dt = await page.evaluateHandle(() => {
@@ -241,6 +244,11 @@ await page.keyboard.type('the notes')
 await snap('8-attachment')
 await page.keyboard.press('Enter')
 await page.waitForTimeout(400)
+if (!(await page.isVisible('.msg.pending'))) fail('no "sending" message right after an upload')
+// Slack lists the file 2.5 s later: the stand-in gives way to the real message.
+await page.waitForTimeout(5000)
+if (await page.isVisible('.msg.pending')) fail('the sending stand-in did not go away')
+if (!(await page.isVisible('.msg >> text=the notes'))) fail('the uploaded message is not shown')
 const up = (await get('__uploads'))[0]
 if (!up || up.text !== 'the notes' || up.files.length !== 2 || up.files[0].name !== 'notes.txt' || up.files[0].size !== 10 || up.files[1].size !== 300 * 1024) fail('upload: ' + JSON.stringify(up))
 const pieces = await get('__chunks')

@@ -1646,3 +1646,9 @@ body.dragging .drop-zone {
   width: 28px;
   height: 28px;
 }
+
+/* ---------- a message still on its way to Slack ---------- */
+
+.msg.pending {
+  opacity: 0.55;
+}
