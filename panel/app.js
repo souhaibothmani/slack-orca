@@ -37,9 +37,21 @@ const NAV_KEY = 'slack.nav'
 const FOLD_KEY = 'slack.collapsed'
 /**
  * Files go to the worker in pieces of this many bytes (a multiple of 3, so base64 parts join).
- * Orca refuses big requests ("message too large"): 96 KiB is 128 KiB once in base64.
+ * Orca caps a panel request at 66,560 bytes ("message too large"): 45 KiB is 61,440 in base64.
  */
-const CHUNK_BYTES = 96 * 1024
+const CHUNK_BYTES = 45 * 1024
+/** Text a request can still carry inside Orca's 66,560-byte cap, with room for the rest. */
+const TEXT_MAX_BYTES = 60_000
+
+/** Too long for one request to the worker: say so instead of Orca's "message too large". */
+function tooLong(text) {
+  if (new TextEncoder().encode(text).length <= TEXT_MAX_BYTES) return false
+  S.error = 'This message is too long to send from here: split it, or send it from Slack.'
+  render()
+  return true
+}
+
+const pause = (ms) => new Promise((r) => setTimeout(r, ms))
 const UPLOAD_MAX = 20 * 1024 * 1024
 /** An open conversation or thread asks Slack for its newest messages this often. */
 const POLL_MS = 6000
@@ -608,8 +620,19 @@ async function uploadAll(teamId, channel, threadTs, text, list) {
     // A new id on every attempt: a retry after a timeout never mixes with the pieces of the first.
     const id = crypto.randomUUID()
     const bytes = new Uint8Array(await file.arrayBuffer())
-    for (let i = 0, n = 0; i < bytes.length; i += CHUNK_BYTES, n++)
-      await request('upload.chunk', { uploadId: id, index: n, data: base64(bytes.subarray(i, i + CHUNK_BYTES)) })
+    for (let i = 0, n = 0; i < bytes.length; i += CHUNK_BYTES, n++) {
+      const data = base64(bytes.subarray(i, i + CHUNK_BYTES))
+      // Orca allows 600 requests per 10 s: a big file can meet that, so wait and send the piece again.
+      for (let tries = 0; ; tries++) {
+        try {
+          await request('upload.chunk', { uploadId: id, index: n, data })
+          break
+        } catch (e) {
+          if (e?.code !== 'rate_limited' || tries >= 5) throw e
+          await pause(e.retryAfterMs ?? 2000)
+        }
+      }
+    }
     files.push({ uploadId: id, name: file.name || 'file', size: bytes.length })
   }
   return request('upload.send', { teamId, channel, ...(threadTs ? { threadTs } : {}), ...(text ? { text } : {}), files }, { timeoutMs: 120_000 })
@@ -622,6 +645,7 @@ async function send() {
   if ((!d.text.trim() && !files.length) || S.sending) return
   const [teamId, channel, threadTs] = key.split(':')
   const text = d.text.trim() ? encode(d.text, d.tokens) : ''
+  if (tooLong(text)) return
   const sent = d.text
   S.sending = true
   try {
@@ -701,7 +725,9 @@ async function saveEdit() {
   const e = S.editing
   if (!e || !e.text.trim()) return
   const [teamId, channel] = S.conv.key.split(':')
-  const answer = await run(() => request('message.edit', { teamId, channel, ts: e.ts, text: encode(e.text, e.tokens) }))
+  const text = encode(e.text, e.tokens)
+  if (tooLong(text)) return
+  const answer = await run(() => request('message.edit', { teamId, channel, ts: e.ts, text }))
   if (!answer) return
   S.editing = null
   if (S.nav.screen === 'thread') await refreshThread(true)
@@ -895,9 +921,12 @@ async function flushAvatars() {
     for (let i = 0; i < ids.length; i += 20) {
       const batch = ids.slice(i, i + 20)
       const answer = await request('avatars.get', { teamId, ids: batch }, { timeoutMs: 60_000 }).catch(() => null)
-      // A failed ask (the worker starting, a timeout) may be asked again later.
+      // A failed ask (the worker starting, a timeout) is asked again, after a minute.
       if (!answer) {
-        for (const id of batch) avatarAsked.delete(`${teamId}:${id}`)
+        setTimeout(() => {
+          for (const id of batch) avatarAsked.delete(`${teamId}:${id}`)
+          render()
+        }, 60_000)
         continue
       }
       // Left out only for the answer's size: ask again in the next round.
@@ -1014,14 +1043,14 @@ function emojiPicker(m) {
   )
 }
 
-function thumb(f) {
+function thumb(f, key) {
   const data = S.thumbs.get(f.thumb)
   if (!data) loadThumb(f.thumb)
   const width = Math.min(f.width || 260, 260)
   const ratio = f.width && f.height ? `${f.width} / ${f.height}` : '4 / 3'
   return h(
     'button',
-    { class: 'thumb', title: f.name, style: `width:${width}px;aspect-ratio:${ratio}`, onclick: () => openLightbox(f) },
+    { class: 'thumb', key, title: f.name, style: `width:${width}px;aspect-ratio:${ratio}`, onclick: () => openLightbox(f, key) },
     data && data !== 'loading' && data !== 'error' ? h('img', { src: data, alt: f.name }) : h('span', { class: 'thumb-name' }, data === 'error' ? f.name : '')
   )
 }
@@ -1039,12 +1068,20 @@ function loadBig(url) {
     .finally(() => render())
 }
 
-function openLightbox(f) {
-  S.lightbox = { full: f.full ?? f.thumb, thumb: f.thumb, name: f.name, url: f.url }
+function openLightbox(f, opener) {
+  S.lightbox = { full: f.full ?? f.thumb, thumb: f.thumb, name: f.name, url: f.url, opener }
   if (S.lightbox.full) loadBig(S.lightbox.full)
   render()
   // Keyboard users land on Close, and nothing behind the image can be reached.
   root.querySelector('[data-k="lightbox-close"]')?.focus()
+}
+
+/** Closes the image and puts the focus back on the picture that opened it. */
+function closeLightbox() {
+  const opener = S.lightbox?.opener
+  S.lightbox = null
+  render()
+  if (opener) root.querySelector(`[data-k="${CSS.escape(opener)}"]`)?.focus()
 }
 
 /** The image over the whole panel, as in Slack: Esc, ✕ or a click outside closes it. */
@@ -1055,7 +1092,7 @@ function lightbox() {
   const small = S.thumbs.get(box.thumb)
   const ready = (v) => v && v !== 'loading' && v !== 'error'
   const src = ready(full) ? full : ready(small) ? small : null
-  const close = () => ((S.lightbox = null), render())
+  const close = () => closeLightbox()
   return h(
     'div',
     { class: 'lightbox', role: 'dialog', 'aria-label': box.name, onclick: close },
@@ -1075,8 +1112,8 @@ function files(m) {
   return h(
     'div',
     { class: 'files' },
-    m.files.map((f) =>
-      f.thumb ? thumb(f) : h('button', { class: 'file', disabled: !f.url, title: f.url ? 'Open in Slack' : '', onclick: () => open(f.url) }, icon('file'), h('span', {}, f.name))
+    m.files.map((f, i) =>
+      f.thumb ? thumb(f, `thumb-${m.ts}-${i}`) : h('button', { class: 'file', disabled: !f.url, title: f.url ? 'Open in Slack' : '', onclick: () => open(f.url) }, icon('file'), h('span', {}, f.name))
     )
   )
 }
@@ -1172,7 +1209,7 @@ function message(m, prev, { inThread = false } = {}) {
     { class: 'actions' },
     iconButton('smile', 'Add reaction', (e) => openEmoji(e, m)),
     !inThread ? iconButton('reply', 'Reply in thread', () => openThread(m.threadTs ?? m.ts)) : null,
-    mine ? iconButton('edit', 'Edit', () => startEdit(m)) : null,
+    mine && !m.truncated ? iconButton('edit', 'Edit', () => startEdit(m)) : null,
     mine ? iconButton('trash', 'Delete', () => ((S.confirmDelete = m.ts), (S.editing = null), render()), { cls: 'danger' }) : null,
     iconButton('external', 'Open in Slack', () => open(archiveUrl(ws()?.url, S.conv?.channel, m.ts, m.threadTs)))
   )
@@ -1187,7 +1224,15 @@ function message(m, prev, { inThread = false } = {}) {
       { class: 'content' },
       head ? h('div', { class: 'meta' }, person(authorOf(m), 'author'), h('span', { class: 'time' }, clock(m.ts))) : null,
       profileCard(m),
-      editing ? editor() : h('div', { class: 'text' }, textOf(m), m.edited ? h('span', { class: 'edited' }, ' (edited)') : null),
+      editing
+        ? editor()
+        : h(
+            'div',
+            { class: 'text' },
+            textOf(m),
+            m.edited ? h('span', { class: 'edited' }, ' (edited)') : null,
+            m.truncated ? h('span', { class: 'edited' }, ' (shortened here: open in Slack for all of it)') : null
+          ),
       files(m),
       reactions(m),
       emojiPicker(m),
@@ -1441,7 +1486,7 @@ function personRow(u) {
   return h('button', { class: 'row dm', key: `u-${u.id}`, onclick: () => openDm(u.id) }, avatar(u.id, u.label, true), h('span', { class: 'name' }, u.label), u.realName && u.realName !== u.label ? h('span', { class: 'row-sub' }, u.realName) : null)
 }
 
-/** A row of "Nuovi" or "Thread": who and what, when, how many. */
+/** A row of "New" or "Thread": who and what, when, how many. */
 function activityRow(item) {
   const c = ctx()
   const conv = convOf(item.channel)
@@ -1748,10 +1793,7 @@ function render() {
 
 // Esc closes the full-screen image.
 document.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape' && S.lightbox) {
-    S.lightbox = null
-    render()
-  }
+  if (e.key === 'Escape' && S.lightbox) closeLightbox()
 })
 
 // A click anywhere else closes the workspace menu, the profile card and the emoji picker.

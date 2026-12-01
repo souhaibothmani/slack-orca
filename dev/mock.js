@@ -129,9 +129,14 @@ const answers = {
 const handlers = {}
 window.orca = {
   plugin: {
+    // Orca's real caps (read from its bundle): 66,560 bytes per panel request, 1 MiB per answer.
     request: async (name, input) => {
+      const asked = new TextEncoder().encode(JSON.stringify({ name, input })).length
+      if (asked > 66_560) throw Object.assign(new Error('message too large'), { code: 'too_large' })
       await new Promise((r) => setTimeout(r, 30))
-      return answers[name](input)
+      const answer = await answers[name](input)
+      if (new TextEncoder().encode(JSON.stringify(answer ?? null)).length > 1_048_576) throw Object.assign(new Error('answer too large'), { code: 'too_large' })
+      return answer
     },
     on: (e, fn) => ((handlers[e] ||= []).push(fn), { dispose() {} })
   },

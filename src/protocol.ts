@@ -34,7 +34,7 @@ declare module 'orca' {
     'conv.read': { input: { teamId: string; channel: string; ts: string }; output: { ok: true } }
     /** The chat open in a visible panel (null: none): no desktop notification for it. */
     'conv.focus': { input: { teamId: string; channel: string | null }; output: { ok: true } }
-    /** Every item under Nuovi ('convs') or Thread ('threads') becomes read. */
+    /** Every item under New ('convs') or Thread ('threads') becomes read. */
     'activity.readAll': { input: { teamId: string; part: 'convs' | 'threads' }; output: { ok: true } }
     'thread.read': { input: { teamId: string; channel: string; threadTs: string; ts: string }; output: { ok: true } }
     /** The DM with a person, opened if it does not exist yet. */
@@ -159,6 +159,8 @@ export type SlackMessage = {
   /** e.g. channel_join, bot_message; null for a plain message. */
   subtype: string | null
   edited: boolean
+  /** The text was cut so the page fits in one answer to the panel; Slack has all of it. */
+  truncated?: boolean
   files: SlackFile[]
   reactions: SlackReaction[]
 }

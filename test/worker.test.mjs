@@ -2,7 +2,7 @@
 // node --experimental-strip-types --test test/
 import assert from 'node:assert/strict'
 import { beforeEach, test } from 'node:test'
-import activate, { SCOPES, STATE_VERSION, baseline, compute, deactivate, emptyState, plainLine, sinceDay, toHit } from '../src/worker.ts'
+import activate, { SCOPES, STATE_VERSION, baseline, compute, deactivate, emptyState, fitPage, plainLine, sinceDay, toHit } from '../src/worker.ts'
 
 const ALL_SCOPES = SCOPES.join(',')
 let calls
@@ -726,13 +726,19 @@ test('disconnect removes every cache of the workspace', async () => {
 test('a big file in many small pieces arrives whole', async () => {
   const { ask } = fakeOrca()
   await ask('ws.connect', { token: 'xoxp-acme' })
-  const size = 96 * 1024 * 70 + 5
+  const piece = 45 * 1024
+  const size = piece * 70 + 5
   const bytes = new Uint8Array(size).map((_, i) => (i * 7) % 256)
-  for (let i = 0, n = 0; i < size; i += 96 * 1024, n++)
-    await ask('upload.chunk', { uploadId: 'eeeeeeee-5', index: n, data: Buffer.from(bytes.subarray(i, i + 96 * 1024)).toString('base64') })
+  for (let i = 0, n = 0; i < size; i += piece, n++) {
+    const data = Buffer.from(bytes.subarray(i, i + piece)).toString('base64')
+    // Each request stays under Orca's 66,560-byte cap.
+    assert.ok(Buffer.byteLength(JSON.stringify({ name: 'upload.chunk', input: { uploadId: 'eeeeeeee-5', index: n, data } })) < 66_560)
+    await ask('upload.chunk', { uploadId: 'eeeeeeee-5', index: n, data })
+  }
   await ask('upload.send', { teamId: 'T1', channel: 'C1', files: [{ uploadId: 'eeeeeeee-5', name: 'big.bin', size }] })
   assert.equal(calls.find((c) => c.method === 'FILE POST').size, size)
-  await assert.rejects(ask('upload.chunk', { uploadId: 'ffffffff-6', index: 400, data: 'AAAA' }), (e) => e.code === 'invalid_params')
+  await assert.rejects(ask('upload.chunk', { uploadId: 'ffffffff-6', index: 512, data: 'AAAA' }), (e) => e.code === 'invalid_params')
+  await assert.rejects(ask('upload.chunk', { uploadId: 'ffffffff-6', index: 0, data: 'A'.repeat(64_001) }), (e) => e.code === 'invalid_params')
 })
 
 test('opening a chat says where it was read up to: the plugin mark or Slack\'s, the newer one', async () => {
@@ -744,4 +750,15 @@ test('opening a chat says where it was read up to: the plugin mark or Slack\'s, 
   await ask('conv.read', { teamId: 'T1', channel: 'C1', ts: '3.000003' })
   assert.equal((await ask('history.load', { teamId: 'T1', channel: 'C1', readMark: true })).lastRead, '3.000003')
   assert.equal((await ask('history.load', { teamId: 'T1', channel: 'C1' })).lastRead, undefined, 'only asked on open')
+})
+
+test('fitPage: a page too big for one answer cuts the longest texts and marks them', () => {
+  const m = (ts, text) => ({ ts, user: 'U2', botName: null, text, threadTs: null, replyCount: 0, subtype: null, edited: false, files: [], reactions: [] })
+  const small = [m('1.0', 'hi')]
+  assert.equal(fitPage(small), small)
+  const page = Array.from({ length: 30 }, (_, i) => m(`${i}.0`, 'é'.repeat(20_000)))
+  const fit = fitPage(page)
+  assert.ok(Buffer.byteLength(JSON.stringify(fit)) <= 900_000)
+  assert.ok(fit.some((x) => x.truncated && x.text.endsWith('…')))
+  assert.equal(page[0].truncated, undefined, 'the input is not changed')
 })

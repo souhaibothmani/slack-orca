@@ -47,9 +47,12 @@ const AVATARS_KEPT = 400
 /** The newest page of this many recent chats is kept, so a chat opens at once. */
 const HISTORY_KEPT = 12
 const UPLOAD_MAX = 20 * 1024 * 1024
-/** A piece is 96 KiB of file, 128 KiB in base64; 20 MB is about 210 pieces. */
-const CHUNK_MAX = 200_000
-const CHUNKS_MAX = 400
+/** A piece is 45 KiB of file, 61,440 in base64 (Orca caps a request at 66,560 bytes); 20 MiB is about 456 pieces. */
+const CHUNK_MAX = 64_000
+const CHUNKS_MAX = 512
+/** Orca caps an answer at 1 MiB: a page of messages is shortened to stay under this. */
+const PAGE_MAX_BYTES = 900_000
+const SHORT_TEXT = 4_000
 
 type Fail = Error & { code?: string; slack?: string }
 
@@ -374,6 +377,27 @@ function fromBase64(b64: string): Uint8Array {
   return out
 }
 
+const utf8 = new TextEncoder()
+
+/**
+ * A page of messages fits in one answer to the panel (1 MiB): while it is too big, the longest text
+ * is cut and marked `truncated` (the panel then shows a note and offers no edit).
+ */
+export function fitPage(messages: SlackMessage[]): SlackMessage[] {
+  let size = utf8.encode(JSON.stringify(messages)).length
+  if (size <= PAGE_MAX_BYTES) return messages
+  const out = messages.map((m) => ({ ...m }))
+  while (size > PAGE_MAX_BYTES) {
+    const longest = out.reduce((a, b) => (b.text.length > a.text.length ? b : a))
+    if (longest.text.length <= SHORT_TEXT) break
+    const before = utf8.encode(longest.text).length
+    longest.text = longest.text.slice(0, SHORT_TEXT) + '…'
+    longest.truncated = true
+    size -= before - utf8.encode(longest.text).length
+  }
+  return out
+}
+
 /** Slack accepts up to 40,000 characters; longer text is cut, so refuse it instead. */
 function cleanText(text: unknown): string {
   const value = typeof text === 'string' ? text : ''
@@ -652,8 +676,8 @@ export default function activate(orca: OrcaWorkerApi): void {
     const selfId = selfOf(teamId, await list())
     const messages = ((raw.messages as Raw[]) ?? []).map((m) => toMessage(m, selfId)).reverse()
     const hasMore = Boolean(raw.has_more)
-    if (!before) await keepHistory(teamId, channel, { messages, hasMore })
-    return { messages, hasMore, users: await missingUsers(teamId, key, messages), ...(lastRead !== undefined ? { lastRead } : {}) }
+    if (!before) await keepHistory(teamId, channel, { messages: fitPage(messages), hasMore })
+    return { messages: fitPage(messages), hasMore, users: await missingUsers(teamId, key, messages), ...(lastRead !== undefined ? { lastRead } : {}) }
   })
 
   // ---------- members and profile pictures ----------
@@ -742,7 +766,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     const raw = await paged(key, 'conversations.replies', 'messages', { channel, ts, limit: 200 }, 5)
     const selfId = selfOf(teamId, await list())
     const messages = raw.map((m) => toMessage(m, selfId))
-    return { messages, hasMore: false, users: await missingUsers(teamId, key, messages) }
+    return { messages: fitPage(messages), hasMore: false, users: await missingUsers(teamId, key, messages) }
   })
 
   orca.panels.handle('message.send', async ({ teamId, channel, text, threadTs, broadcast }) => {
@@ -1070,7 +1094,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     return { ok: true as const }
   })
 
-  /** "Segna come letti" on Nuovi or Thread: every item shown becomes read (conversations in Slack too). */
+  /** "Mark as read" on New or Thread: every item shown becomes read (conversations in Slack too). */
   orca.panels.handle('activity.readAll', async ({ teamId, part }) => {
     if (part !== 'convs' && part !== 'threads') throw fail('invalid_params', 'Unknown part.')
     const key = await token(teamId)

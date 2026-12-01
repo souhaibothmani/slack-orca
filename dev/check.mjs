@@ -127,6 +127,7 @@ await snap('4b-lightbox')
 if ((await focused()) !== 'Close') fail('focus did not go to Close in the image view')
 await page.keyboard.press('Escape')
 if (await page.isVisible('.lightbox')) fail('Esc did not close the image')
+if (!(await page.evaluate(() => document.activeElement?.classList.contains('thumb')))) fail('focus did not go back to the picture')
 
 // Members: the button in the header lists them, the search filters, a click opens the DM.
 await page.click('[aria-label="Members"]')
@@ -213,7 +214,16 @@ await page.waitForTimeout(400)
 const up = (await get('__uploads'))[0]
 if (!up || up.text !== 'the notes' || up.files.length !== 2 || up.files[0].name !== 'notes.txt' || up.files[0].size !== 10 || up.files[1].size !== 300 * 1024) fail('upload: ' + JSON.stringify(up))
 const pieces = await get('__chunks')
-if (pieces.length !== 1 + 4) fail('expected 5 pieces (1 + 4), got ' + pieces.length)
+// 300 KB in 45 KB pieces is 7, plus 1 for the small file; the mock refuses any request over Orca's cap.
+if (pieces.length !== 1 + 7) fail('expected 8 pieces (1 + 7), got ' + pieces.length)
+
+// A message over Orca's request cap gets a clear error and stays in the composer.
+await page.fill(compose, 'x'.repeat(70_000))
+await page.keyboard.press('Enter')
+await page.waitForSelector('text=This message is too long to send from here')
+if ((await page.inputValue(compose)).length !== 70_000) fail('the long message was lost')
+await page.fill(compose, '')
+await page.click('.banner [aria-label="Close"]')
 if (await page.isVisible('.chip')) fail('attachment chip still there after send')
 
 // Typing survives a poll (every 6 s) with focus and caret.
