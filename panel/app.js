@@ -1179,21 +1179,26 @@ function badge(n, mention) {
 
 /** The manifest, with a copy button: the clipboard API when the frame allows it, else select and copy. */
 function manifestBox() {
-  const text = h('textarea', { class: 'manifest', readonly: true, rows: 14, spellcheck: 'false', 'aria-label': 'Manifest', value: MANIFEST_TEXT })
+  // Kept across redraws, so a selection (made here or by hand) survives them.
+  const text = h('textarea', { class: 'manifest', key: 'manifest', keep: true, readonly: true, rows: 14, spellcheck: 'false', 'aria-label': 'Manifest', value: MANIFEST_TEXT })
+  const field = () => root.querySelector('[data-k="manifest"]')
   const copy = async () => {
     let done = false
     try {
       await navigator.clipboard.writeText(MANIFEST_TEXT)
       done = true
     } catch {
-      text.focus()
-      text.select()
+      field()?.select()
       try {
         done = document.execCommand('copy')
       } catch {}
     }
     S.copied = done ? 'copied' : 'select'
     render()
+    if (!done) {
+      field()?.focus()
+      field()?.select()
+    }
   }
   return h(
     'div',
@@ -1202,7 +1207,7 @@ function manifestBox() {
     h(
       'div',
       { class: 'manifest-actions' },
-      S.copied === 'select' ? h('span', { class: 'muted' }, 'Copia non permessa qui: il testo è selezionato, premi Cmd+C.') : null,
+      S.copied === 'select' ? h('span', { class: 'muted' }, 'Copia non permessa qui: il testo è selezionato, premi Cmd+C (Ctrl+C).') : null,
       h('button', { class: 'btn primary', onclick: copy }, S.copied === 'copied' ? 'Copiato' : 'Copia')
     )
   )
