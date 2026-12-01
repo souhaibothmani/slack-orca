@@ -4,19 +4,19 @@ Slack in Orca's right sidebar, as yourself. Two screens:
 
 1. **Home**: the workspace name at the top opens the switcher (switch, add, disconnect; a badge per
    workspace, and a dot when another workspace has news). The pencil starts a new message. Below:
-   - **Nuovi**: conversations with unread messages, newest first, with who wrote what. Red badge =
+   - **New**: conversations with unread messages, newest first, with who wrote what. Red badge =
      a DM, a group DM, or a mention of you (`@you`, `@here`, `@channel`).
    - **Thread**: threads you wrote in, or that mention you, with new replies.
-   - **Preferiti**: the star on a channel or DM (on hover) moves it here, on top, as Slack's
+   - **Favourites**: the star on a channel or DM (on hover) moves it here, on top, as Slack's
      starred section. Kept in the plugin's storage, per workspace.
-   - **Canali** and **Messaggi diretti**, folding like Slack's sections; unread ones in bold.
-   - **Segna come letti** on Nuovi and Thread clears them (Nuovi also in Slack).
-   - **Cerca canali e persone** finds conversations, and people you have no DM with yet (**Persone**).
+   - **Channels** and **Direct messages**, folding like Slack's sections; unread ones in bold.
+   - **Mark as read** on New and Thread clears them (New also in Slack).
+   - **Search channels and people** finds conversations, and people you have no DM with yet (**People**).
 2. **Chat**: the messages, newest at the bottom, grouped by author like Slack. Mentions, links,
-   code, quotes, files, image thumbnails, reactions and "N risposte". Opening a chat marks it read
-   here and in Slack. Click a name or an avatar for the profile card and **Messaggio**. Hover a
+   code, quotes, files, image thumbnails, reactions and "N replies". Opening a chat marks it read
+   here and in Slack. Click a name or an avatar for the profile card and **Message**. Hover a
    message to react, reply in a thread, open it in Slack, or edit and delete your own. A thread
-   opens inside this screen; **Invia anche in #canale** broadcasts your reply. The 👥 button in
+   opens inside this screen; **Also send to #channel** broadcasts your reply. The 👥 button in
    the header lists the members (search, click to write). A click on an image opens it over the
    whole panel (Esc closes it). People show their Slack profile picture.
 
@@ -47,7 +47,7 @@ Limits of this way:
 - "Open in a visible panel" means the panel is shown in Orca, even when Orca is behind another
   app. That chat gets no desktop notification (for up to 10 minutes) and its new messages count as
   read, also in Slack.
-- Slack gives no read mark for channels: a channel read in Slack's own app stays under **Nuovi**
+- Slack gives no read mark for channels: a channel read in Slack's own app stays under **New**
   until you open it here or write in it (your own message counts as read, as in Slack).
 - Search returns one message when several are close together, so a count can be lower than Slack's.
 - Your search settings in Slack (excluded channels) also apply here.

@@ -54,7 +54,7 @@ test('a full page after the last message shown starts again instead of hiding a 
 
 test('conversation titles: DMs by name, yourself marked, group DMs without you', () => {
   assert.equal(L.convTitle(ctx, team.convs[2]), 'Robin Vale')
-  assert.equal(L.convTitle(ctx, team.convs[4]), 'Sam (tu)')
+  assert.equal(L.convTitle(ctx, team.convs[4]), 'Sam (you)')
   assert.equal(L.convTitle(ctx, team.convs[5]), 'Robin Vale, Alex')
 })
 

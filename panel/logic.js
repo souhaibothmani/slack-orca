@@ -27,11 +27,11 @@ export function dayLabel(ts, now = new Date()) {
   const d = tsDate(ts)
   const yesterday = new Date(now)
   yesterday.setDate(now.getDate() - 1)
-  if (dayKey(d) === dayKey(now)) return 'Oggi'
-  if (dayKey(d) === dayKey(yesterday)) return 'Ieri'
+  if (dayKey(d) === dayKey(now)) return 'Today'
+  if (dayKey(d) === dayKey(yesterday)) return 'Yesterday'
   const opts = { weekday: 'short', day: 'numeric', month: 'short' }
   if (d.getFullYear() !== now.getFullYear()) opts.year = 'numeric'
-  return d.toLocaleDateString('it-IT', opts)
+  return d.toLocaleDateString('en-GB', opts)
 }
 
 export const sameDay = (a, b) => dayKey(tsDate(a)) === dayKey(tsDate(b))
@@ -98,7 +98,7 @@ export function convTitle(ctx, conv) {
   if (!conv) return 'Conversation'
   if (conv.kind === 'dm') {
     const label = userLabel(ctx, conv.userId)
-    return conv.userId === ctx.selfId ? `${label} (tu)` : label
+    return conv.userId === ctx.selfId ? `${label} (you)` : label
   }
   if (conv.kind === 'group') return groupTitle(ctx, conv.name)
   return conv.name

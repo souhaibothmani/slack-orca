@@ -191,7 +191,7 @@ test('team.load: pages, kinds, deleted DMs out, cached, one call per token', asy
   const { ask } = fakeOrca()
   await ask('ws.connect', { token: 'xoxp-acme' })
   const [a, b] = await Promise.all([ask('team.load', { teamId: 'T1' }), ask('team.load', { teamId: 'T1' })])
-  assert.equal(a, b)
+  assert.deepEqual(a, b)
   assert.deepEqual(a.convs.map((c) => [c.id, c.kind]), [['C1', 'channel'], ['D1', 'dm'], ['G1', 'private'], ['M1', 'group']])
   assert.equal(a.convs[1].userId, 'U2')
   assert.equal(a.users.find((u) => u.id === 'U2').label, 'Robin V')
@@ -215,7 +215,7 @@ test('history.load: oldest first, bots, files, reactions, unknown people resolve
   const [parent, bot, last] = page.messages
   assert.deepEqual(parent.files, [
     { name: 'a.pdf', url: 'https://x/f', thumb: null, full: null, width: 0, height: 0 },
-    { name: 'File eliminato', url: null, thumb: null, full: null, width: 0, height: 0 },
+    { name: 'Deleted file', url: null, thumb: null, full: null, width: 0, height: 0 },
     { name: 'shot.png', url: null, thumb: 'https://files.slack.com/t/shot_360.png', full: 'https://files.slack.com/t/shot_360.png', width: 360, height: 200 },
     // External files and thumbnails off Slack's file host are never fetched with the token.
     { name: 'ext.png', url: null, thumb: null, full: null, width: 0, height: 0 },
@@ -615,7 +615,7 @@ test('a state saved by an older version looks again, without alerting twice', as
   assert.equal(activity.scanned, 1)
 })
 
-test('Segna come letti: Nuovi read here and in Slack, Thread read here', async () => {
+test('Mark as read: New read here and in Slack, Thread read here', async () => {
   const { ask, tick } = fakeOrca()
   await ask('ws.connect', { token: 'xoxp-acme' })
   await tick()
@@ -669,7 +669,9 @@ test('the channel and people list survives a restart; an old copy answers at onc
   const stale = await third.ask('team.load', { teamId: 'T1' })
   assert.equal(stale.loadedAt, 1)
   await third.settle()
-  assert.ok(third.posts.some((p) => p.event === 'team.changed' && p.payload.team.loadedAt > 1))
+  assert.ok(third.posts.some((p) => p.event === 'team.changed' && p.payload.teamId === 'T1'))
+  assert.ok((await third.ask('team.load', { teamId: 'T1' })).loadedAt > 1, 'the fresh copy is answered from memory')
+  assert.ok((await third.ask('team.load', { teamId: 'T1' })).users.every((u) => u.avatar === null), 'no picture URLs to the panel')
 })
 
 test('a chat\'s newest page is kept for an instant open; older pages are not', async () => {
@@ -719,4 +721,16 @@ test('disconnect removes every cache of the workspace', async () => {
   await ask('avatars.get', { teamId: 'T1', ids: ['U2'] })
   await ask('ws.disconnect', { teamId: 'T1' })
   assert.deepEqual([...storage.keys()].filter((k) => k.endsWith('.T1')), [])
+})
+
+test('a big file in many small pieces arrives whole', async () => {
+  const { ask } = fakeOrca()
+  await ask('ws.connect', { token: 'xoxp-acme' })
+  const size = 96 * 1024 * 70 + 5
+  const bytes = new Uint8Array(size).map((_, i) => (i * 7) % 256)
+  for (let i = 0, n = 0; i < size; i += 96 * 1024, n++)
+    await ask('upload.chunk', { uploadId: 'eeeeeeee-5', index: n, data: Buffer.from(bytes.subarray(i, i + 96 * 1024)).toString('base64') })
+  await ask('upload.send', { teamId: 'T1', channel: 'C1', files: [{ uploadId: 'eeeeeeee-5', name: 'big.bin', size }] })
+  assert.equal(calls.find((c) => c.method === 'FILE POST').size, size)
+  await assert.rejects(ask('upload.chunk', { uploadId: 'ffffffff-6', index: 400, data: 'AAAA' }), (e) => e.code === 'invalid_params')
 })

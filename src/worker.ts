@@ -41,11 +41,15 @@ const THUMB_MAX = 700 * 1024
 /** Profile pictures are public files on Slack's CDN (or Gravatar): fetched without the token. */
 const AVATAR_HOST = /^https:\/\/(avatars\.slack-edge\.com|a\.slack-edge\.com|ca\.slack-edge\.com|secure\.gravatar\.com)\//
 const AVATAR_MAX = 60 * 1024
+/** One avatars.get answer stays under the 1 MiB cap: people left out are asked again by the panel. */
+const AVATARS_ANSWER_MAX = 750 * 1024
 const AVATARS_KEPT = 400
 /** The newest page of this many recent chats is kept, so a chat opens at once. */
 const HISTORY_KEPT = 12
 const UPLOAD_MAX = 20 * 1024 * 1024
-const CHUNK_MAX = 700_000
+/** A piece is 96 KiB of file, 128 KiB in base64; 20 MB is about 210 pieces. */
+const CHUNK_MAX = 200_000
+const CHUNKS_MAX = 400
 
 type Fail = Error & { code?: string; slack?: string }
 
@@ -167,7 +171,7 @@ export function toMessage(raw: Raw, selfId: string): SlackMessage {
       const image = String(f.mimetype ?? '').startsWith('image/') && !f.is_external && typeof thumb === 'string' && FILE_HOST.test(thumb)
       const big = [f.thumb_1024, f.thumb_960, f.thumb_720, f.thumb_480, thumb].find((u) => typeof u === 'string' && FILE_HOST.test(u))
       return {
-        name: f.mode === 'tombstone' ? 'File eliminato' : String(f.name || f.title || 'file'),
+        name: f.mode === 'tombstone' ? 'Deleted file' : String(f.name || f.title || 'file'),
         url: f.permalink ? String(f.permalink) : null,
         thumb: image ? String(thumb) : null,
         full: image && big ? String(big) : null,
@@ -522,6 +526,14 @@ export default function activate(orca: OrcaWorkerApi): void {
       await orca.storage.set(tokenKey(workspace.teamId), clean)
     }
     bump(workspace.teamId)
+    const before = (await list()).find((w) => w.teamId === workspace.teamId)
+    if (before && before.userId !== workspace.userId) {
+      // Another person on the same workspace: nothing of the first one's chats is shown.
+      forget(workspace.teamId)
+      histories.delete(workspace.teamId)
+      avatars.delete(workspace.teamId)
+      for (const k of ['activity', 'team', 'history', 'avatars']) await orca.storage.delete(`${k}.${workspace.teamId}`)
+    }
     const others = (await list()).filter((w) => w.teamId !== workspace.teamId)
     const workspaces = [...others, workspace]
     await orca.storage.set(LIST_KEY, workspaces as unknown as never)
@@ -557,19 +569,24 @@ export default function activate(orca: OrcaWorkerApi): void {
     return teams.get(teamId) ?? null
   }
 
+  /** The panel never needs the picture URLs (pictures come from avatars.get): leave them out, the
+   *  answer stays under 1 MiB for bigger workspaces. */
+  const forPanel = (team: TeamData): TeamData => ({ ...team, users: team.users.map((u) => (u.avatar ? { ...u, avatar: null } : u)) })
+
   orca.panels.handle('team.load', async ({ teamId, fresh }) => {
-    if (fresh) return loadTeam(teamId)
+    if (fresh) return forPanel(await loadTeam(teamId))
     await token(teamId)
     const cached = await cachedTeam(teamId)
-    if (cached && Date.now() - cached.loadedAt < CACHE_MS) return cached
+    if (cached && Date.now() - cached.loadedAt < CACHE_MS) return forPanel(cached)
     if (cached) {
-      // An old copy answers now; the fresh one follows as an event.
+      // An old copy answers now. A small event says a fresh one is ready (an event is capped at
+      // 256 KiB, a team is not): the panel asks team.load again, answered from memory.
       void loadTeam(teamId)
-        .then((team) => orca.panels.post('team.changed', { team }))
+        .then(() => orca.panels.post('team.changed', { teamId }))
         .catch((e) => orca.log(`team refresh ${teamId}: ${(e as Error).message}`))
-      return cached
+      return forPanel(cached)
     }
-    return loadTeam(teamId)
+    return forPanel(await loadTeam(teamId))
   })
 
   type HistoryCache = Record<string, { messages: SlackMessage[]; hasMore: boolean; at: number }>
@@ -589,6 +606,13 @@ export default function activate(orca: OrcaWorkerApi): void {
   /** Keeps the newest page of the most recent chats, for an instant open next time. */
   async function keepHistory(teamId: string, channel: string, page: { messages: SlackMessage[]; hasMore: boolean }): Promise<void> {
     const cache = await historyCache(teamId)
+    const before = cache[channel]
+    // The panel asks every 6 s: write only when the page changed, not on every poll.
+    const same = before && before.hasMore === page.hasMore && JSON.stringify(before.messages) === JSON.stringify(page.messages)
+    if (same) {
+      before.at = Date.now()
+      return
+    }
     cache[channel] = { messages: page.messages, hasMore: page.hasMore, at: Date.now() }
     const order = Object.entries(cache).sort((a, b) => b[1].at - a[1].at)
     for (const [old] of order.slice(HISTORY_KEPT)) delete cache[old]
@@ -649,6 +673,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       const response = await fetch(url, { signal: AbortSignal.timeout(10_000) })
       const type = response.headers.get('content-type') ?? ''
       if (!response.ok || !type.startsWith('image/')) return null
+      if (Number(response.headers.get('content-length') ?? 0) > AVATAR_MAX) return null
       const bytes = new Uint8Array(await response.arrayBuffer())
       if (bytes.length > AVATAR_MAX) return null
       return `data:${type.split(';')[0]};base64,${toBase64(bytes)}`
@@ -682,7 +707,13 @@ export default function activate(orca: OrcaWorkerApi): void {
         await orca.storage.set(`avatars.${teamId}`, cache as unknown as never).catch((e) => orca.log(`avatars not saved: ${(e as Error).message}`))
     }
     const out: Record<string, string> = {}
-    for (const id of wanted) if (cache[id]) out[id] = cache[id]
+    let size = 0
+    for (const id of wanted) {
+      if (!cache[id]) continue
+      size += cache[id].length + id.length + 8
+      if (size > AVATARS_ANSWER_MAX) break
+      out[id] = cache[id]
+    }
     return { avatars: out }
   })
 
@@ -942,12 +973,12 @@ export default function activate(orca: OrcaWorkerApi): void {
     // A burst (a long absence) becomes one notification, not twenty.
     const shown = alerts.slice(-3)
     for (const h of shown) {
-      const who = h.user ? users.get(h.user)?.label ?? 'Qualcuno' : h.botName ?? 'bot'
+      const who = h.user ? users.get(h.user)?.label ?? 'Someone' : h.botName ?? 'bot'
       const conv = convs.get(h.channel)
       const where = conv && (conv.kind === 'channel' || conv.kind === 'private') ? ` in #${conv.name}` : ''
       const title = `${who}${where}${many ? ` · ${ws.name}` : ''}`
       try {
-        await orca.host.call('notifications.show', { title, body: plainLine(h.text, users) || 'Nuovo messaggio' })
+        await orca.host.call('notifications.show', { title, body: plainLine(h.text, users) || 'New message' })
       } catch (error) {
         orca.log(`notification failed: ${(error as Error).message}`)
         return
@@ -955,7 +986,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     }
     if (alerts.length > shown.length) {
       await orca.host
-        .call('notifications.show', { title: `Slack${many ? ` · ${ws.name}` : ''}`, body: `Altri ${alerts.length - shown.length} messaggi per te` })
+        .call('notifications.show', { title: `Slack${many ? ` · ${ws.name}` : ''}`, body: `${alerts.length - shown.length} more messages for you` })
         .catch(() => undefined)
     }
   }
@@ -1095,7 +1126,7 @@ export default function activate(orca: OrcaWorkerApi): void {
   const isUploadId = (value: unknown): value is string => typeof value === 'string' && /^[a-z0-9-]{8,64}$/.test(value)
 
   orca.panels.handle('upload.chunk', async ({ uploadId, index, data }) => {
-    if (!isUploadId(uploadId) || !Number.isInteger(index) || index < 0 || index > 60 || typeof data !== 'string' || data.length > CHUNK_MAX)
+    if (!isUploadId(uploadId) || !Number.isInteger(index) || index < 0 || index >= CHUNKS_MAX || typeof data !== 'string' || data.length > CHUNK_MAX)
       throw fail('invalid_params', 'Bad upload piece.')
     for (const [id, u] of uploads) if (Date.now() - u.at > 10 * 60_000) uploads.delete(id)
     const entry = uploads.get(uploadId) ?? { parts: [], at: Date.now() }

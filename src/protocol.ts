@@ -16,7 +16,8 @@ declare module 'orca' {
     'history.load': { input: { teamId: string; channel: string; before?: string; cached?: boolean }; output: HistoryPage | null }
     /** Who is in a conversation (up to 1,000; `more` when there are more). */
     'conv.members': { input: { teamId: string; channel: string }; output: { ids: string[]; more: boolean; users: SlackUser[] } }
-    /** Profile pictures as data: URLs, up to 40 per call; people without one are left out. */
+    /** Profile pictures as data: URLs, up to 40 per call; people without one, or past the answer's
+     *  size cap, are left out (ask again for those). */
     'avatars.get': { input: { teamId: string; ids: string[] }; output: { avatars: Record<string, string> } }
     /** A thread: its parent first, then the replies. */
     'thread.load': { input: { teamId: string; channel: string; ts: string }; output: HistoryPage }
@@ -56,8 +57,8 @@ declare module 'orca' {
     'conv.touched': { teamId: string; channel: string; threadTs: string | null }
     /** A workspace's new activity changed (a search, or a read mark). */
     'activity.changed': { activity: Activity; totals: Record<string, Totals> }
-    /** A fresher team list than the one answered from the cache. */
-    'team.changed': { team: TeamData }
+    /** A fresher team list than the one answered from the cache is ready: ask team.load again. */
+    'team.changed': { teamId: string }
   }
 }
 
