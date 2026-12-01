@@ -1,0 +1,194 @@
+// panel/logic.js in Node: node --test test/
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import * as L from '../panel/logic.js'
+
+const team = {
+  selfId: 'U1',
+  users: [
+    { id: 'U1', handle: 'sam', label: 'Sam', realName: 'Sam Doe', bot: false, deleted: false },
+    { id: 'U2', handle: 'robin', label: 'Robin Vale', realName: 'Robin Vale', bot: false, deleted: false },
+    { id: 'U3', handle: 'alex', label: 'Alex', realName: 'Alex One', bot: false, deleted: false },
+    { id: 'U4', handle: 'alex2', label: 'Alex', realName: 'Alex Two', bot: false, deleted: false },
+    { id: 'U5', handle: 'gone', label: 'Gone', realName: 'Gone Person', bot: false, deleted: true },
+    { id: 'U6', handle: 'jose', label: 'José Ñúñez', realName: 'José Ñúñez', bot: false, deleted: false }
+  ],
+  convs: [
+    { id: 'C1', kind: 'channel', name: 'general', userId: null },
+    { id: 'G1', kind: 'private', name: 'web-dev', userId: null },
+    { id: 'D1', kind: 'dm', name: '', userId: 'U2' },
+    { id: 'D2', kind: 'dm', name: '', userId: 'U5' },
+    { id: 'D3', kind: 'dm', name: '', userId: 'U1' },
+    { id: 'M1', kind: 'group', name: 'mpdm-sam--robin--alex-1', userId: null }
+  ]
+}
+const ctx = L.indexTeam(team)
+
+test('timestamps compare with their microseconds', () => {
+  assert.equal(L.cmpTs('1733048000.000100', '1733048000.000099'), 1)
+  assert.equal(L.cmpTs('1733048000.1', '1733048000.100000'), 0)
+  assert.equal(L.cmpTs('999999999.9', '1000000000.0'), -1)
+})
+
+test('newest page replaces from its first message; older pages go in front', () => {
+  const m = (ts, text = '') => ({ ts, text })
+  const have = [m('1.000001'), m('2.000001'), m('3.000001', 'old')]
+  const merged = L.mergeLatest(have, [m('2.000001'), m('3.000001', 'edited'), m('4.000001')], true)
+  assert.deepEqual(merged.messages.map((x) => x.ts), ['1.000001', '2.000001', '3.000001', '4.000001'])
+  assert.equal(merged.messages[2].text, 'edited')
+  assert.equal(merged.reset, false)
+  // A message deleted in Slack disappears from the window the poll covers.
+  assert.deepEqual(L.mergeLatest(have, [m('2.000001'), m('4.000001')]).messages.map((x) => x.ts), ['1.000001', '2.000001', '4.000001'])
+  assert.deepEqual(L.prependOlder([m('3.000001')], [m('1.000001'), m('3.000001')]).map((x) => x.ts), ['1.000001', '3.000001'])
+})
+
+test('a full page after the last message shown starts again instead of hiding a gap', () => {
+  const m = (ts) => ({ ts, text: '' })
+  const gap = L.mergeLatest([m('1.000001'), m('2.000001')], [m('100.000001'), m('101.000001')], true)
+  assert.deepEqual(gap.messages.map((x) => x.ts), ['100.000001', '101.000001'])
+  assert.equal(gap.reset, true)
+  // No more pages in Slack: those really are all the newer messages, so keep the old ones.
+  const all = L.mergeLatest([m('1.000001')], [m('100.000001')], false)
+  assert.deepEqual(all.messages.map((x) => x.ts), ['1.000001', '100.000001'])
+})
+
+test('conversation titles: DMs by name, yourself marked, group DMs without you', () => {
+  assert.equal(L.convTitle(ctx, team.convs[2]), 'Robin Vale')
+  assert.equal(L.convTitle(ctx, team.convs[4]), 'Sam (you)')
+  assert.equal(L.convTitle(ctx, team.convs[5]), 'Robin Vale, Alex')
+})
+
+test('sections hide DMs with deleted people and filter by word starts', () => {
+  const all = L.sections(ctx, team.convs)
+  assert.deepEqual(all.channels.map((x) => x.title), ['general', 'web-dev'])
+  assert.ok(!all.dms.some((x) => x.conv.id === 'D2'))
+  assert.deepEqual(L.sections(ctx, team.convs, 'val').dms.map((x) => x.conv.id), ['D1', 'M1'])
+  assert.deepEqual(L.sections(ctx, team.convs, 'dev').channels.map((x) => x.conv.id), ['G1'])
+})
+
+test('parse: mentions, channels, links, styles, code, quotes, emoji', () => {
+  const blocks = L.parse('Hi <@U2> and <@U1>, see <#C1|general> and <https://x.io/a?b=1&amp;c=2|the doc> *now* _please_ `a&lt;b` :tada: :nope:', ctx)
+  assert.equal(blocks.length, 1)
+  const line = blocks[0].lines[0]
+  const user = line.filter((n) => n.t === 'user')
+  assert.deepEqual(user.map((n) => [n.label, n.me]), [['@Robin Vale', false], ['@Sam', true]])
+  assert.equal(line.find((n) => n.t === 'channel').label, '#general')
+  const link = line.find((n) => n.t === 'link')
+  assert.equal(link.url, 'https://x.io/a?b=1&c=2')
+  assert.equal(link.label, 'the doc')
+  assert.equal(line.find((n) => n.t === 'b').children[0].v, 'now')
+  assert.equal(line.find((n) => n.t === 'i').children[0].v, 'please')
+  assert.equal(line.find((n) => n.t === 'code').v, 'a<b')
+  const text = L.plain(line)
+  assert.ok(text.includes('🎉'))
+  assert.ok(text.includes(':nope:'))
+})
+
+test('parse: snake_case and 2*3*4 are not styles; @here is highlighted', () => {
+  const line = L.parse('use my_var_name and 2*3*4 <!here>', ctx)[0].lines[0]
+  assert.ok(!line.some((n) => n.t === 'i' || n.t === 'b'))
+  assert.deepEqual(line.find((n) => n.t === 'special'), { t: 'special', label: '@here', me: true })
+})
+
+test('parse: code fences, quotes, unclosed fence', () => {
+  const b = L.parse('before\n```\nx = <@U2>\ny &gt; 1\n```\nafter\n&gt; quoted\n&gt; more', ctx)
+  assert.deepEqual(b.map((x) => x.t), ['p', 'pre', 'p', 'quote'])
+  assert.equal(b[1].v, 'x = @Robin Vale\ny > 1')
+  assert.equal(b[3].lines.length, 2)
+  // Code keeps its backticks, underscores, stars and :names:; entities show their label.
+  assert.deepEqual(L.parse('```x = `y` + _z_ *w* :smile: <@U2> a &amp;lt; b```', ctx), [{ t: 'pre', v: 'x = `y` + _z_ *w* :smile: @Robin Vale a &lt; b' }])
+  const open = L.parse('a ```b', ctx)
+  assert.equal(open.length, 1)
+  assert.equal(L.plain(open[0].lines[0]), 'a ```b')
+})
+
+test('encode: tokens as whole words, escaping, specials, longest label first', () => {
+  const tokens = [
+    { label: '@Robin', token: '<@U9>' },
+    { label: '@Robin Vale', token: '<@U2>' },
+    { label: '#general', token: '<#C1>' }
+  ]
+  assert.equal(L.encode('hi @Robin Vale & @Robin, see #general <now> @here', tokens), 'hi <@U2> &amp; <@U9>, see <#C1> &lt;now&gt; <!here>')
+  // Not inside another word or an email.
+  assert.equal(L.encode('mail x@Robin.com or @Robins', tokens), 'mail x@Robin.com or @Robins')
+  // A label the person deleted is not sent.
+  assert.equal(L.encode('plain text', tokens), 'plain text')
+})
+
+test('decode then encode gives the same Slack text back', () => {
+  const raw = 'ping <@U2> in <#C1|general>, <https://a.b|site> and <https://c.d> &amp; <!here> <!subteam^S1|@devs>'
+  const { text, tokens } = L.decode(raw, ctx)
+  assert.equal(text, 'ping @Robin Vale in #general, site and https://c.d & @here @devs')
+  assert.equal(L.encode(text, tokens), 'ping <@U2> in <#C1>, <https://a.b|site> and https://c.d &amp; <!here> <!subteam^S1>')
+})
+
+test('editing a message with a link keeps one link, not one per matching word', () => {
+  const { text, tokens } = L.decode('Check <https://x.io|here>, it is here', ctx)
+  assert.equal(text, 'Check here, it is here')
+  assert.equal(L.encode(text, tokens), 'Check <https://x.io|here>, it is here')
+  // Two links with the same label stay two links, in order.
+  const two = L.decode('<https://a.io|doc> and <https://b.io|doc>', ctx)
+  assert.equal(L.encode(two.text, two.tokens), '<https://a.io|doc> and <https://b.io|doc>')
+  // The link stays on its own word, not the first word that matches.
+  const later = L.decode('Read the doc, then the doc: <https://x.io|doc>', ctx)
+  assert.equal(L.encode(later.text, later.tokens), 'Read the doc, then the doc: <https://x.io|doc>')
+  // A link whose text looks like a mention stays a link: no surprise @here.
+  const here = L.decode('see <https://x.io|@here>', ctx)
+  assert.equal(L.encode(here.text, here.tokens), 'see <https://x.io|@here>')
+  const after = L.decode('<https://x.io|PR>s merged', ctx)
+  assert.equal(after.text, 'PRs merged')
+  assert.equal(L.encode(after.text, after.tokens), 'PRs merged')
+  // A link glued to a word keeps its text; only the link goes.
+  const glued = L.decode('foo<https://x.io|bar>', ctx)
+  assert.equal(glued.text, 'foobar')
+  assert.equal(L.encode(glued.text, glued.tokens), 'foobar')
+})
+
+test('editing keeps two people with the same name apart', () => {
+  const { text, tokens } = L.decode('<@U3> and <@U4>', ctx)
+  assert.equal(text, '@Alex and @Alex (alex2)')
+  assert.equal(L.encode(text, tokens), '<@U3> and <@U4>')
+})
+
+test('an unknown :name: does not hide the emoji after it', () => {
+  assert.equal(L.plain(L.inline(':foo:tada:', ctx)), ':foo🎉')
+})
+
+test('mentionAt finds the word being typed', () => {
+  assert.deepEqual(L.mentionAt('hello @rub', 10), { trigger: '@', query: 'rub', start: 6 })
+  assert.deepEqual(L.mentionAt('@', 1), { trigger: '@', query: '', start: 0 })
+  assert.deepEqual(L.mentionAt('see #gen', 8), { trigger: '#', query: 'gen', start: 4 })
+  assert.equal(L.mentionAt('mail a@b', 8), null)
+  assert.equal(L.mentionAt('hello @rub done', 15), null)
+})
+
+test('suggest: people by any name, accents folded, deleted out, specials, channels', () => {
+  assert.deepEqual(L.suggest(ctx, team.convs, '@', 'vale').map((x) => x.token), ['<@U2>'])
+  assert.deepEqual(L.suggest(ctx, team.convs, '@', 'jose').map((x) => x.label), ['@José Ñúñez'])
+  assert.ok(!L.suggest(ctx, team.convs, '@', 'gone').length)
+  assert.deepEqual(L.suggest(ctx, team.convs, '@', 'he').map((x) => x.token), ['<!here>'])
+  assert.deepEqual(L.suggest(ctx, team.convs, '#', 'web').map((x) => x.token), ['<#G1>'])
+  assert.equal(L.suggest(ctx, team.convs, '@', '').length, 5)
+})
+
+test('two people with the same name get different labels', () => {
+  const tokens = [{ label: '@Alex', token: '<@U3>' }]
+  assert.equal(L.uniqueLabel(tokens, { key: 'U4', label: '@Alex', token: '<@U4>' }, ctx), '@Alex (alex2)')
+  assert.equal(L.uniqueLabel(tokens, { key: 'U3', label: '@Alex', token: '<@U3>' }, ctx), '@Alex')
+})
+
+test('groups: same author within 5 minutes stays one group', () => {
+  const a = { ts: '1733048000.000100', user: 'U1', botName: null, subtype: null }
+  assert.equal(L.startsGroup(null, a), true)
+  assert.equal(L.startsGroup(a, { ...a, ts: '1733048200.000100' }), false)
+  assert.equal(L.startsGroup(a, { ...a, ts: '1733048400.000100' }), true)
+  assert.equal(L.startsGroup(a, { ...a, user: 'U2' }), true)
+})
+
+test('archive links and safe urls', () => {
+  assert.equal(L.archiveUrl('https://acme.slack.com/', 'C1', '1733048000.000100'), 'https://acme.slack.com/archives/C1/p1733048000000100')
+  assert.equal(L.archiveUrl('https://acme.slack.com/', 'C1', '2.000001', '1.000001'), 'https://acme.slack.com/archives/C1/p2000001?thread_ts=1.000001&cid=C1')
+  assert.equal(L.archiveUrl('https://acme.slack.com', 'C1'), 'https://acme.slack.com/archives/C1')
+  assert.equal(L.safeUrl('javascript:alert(1)'), false)
+  assert.equal(L.safeUrl('https://x.io'), true)
+})

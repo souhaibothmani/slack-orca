@@ -1,0 +1,31 @@
+{
+  "manifestVersion": 2,
+  "id": "slack-orca",
+  "name": "Slack",
+  "version": "0.1.0",
+  "description": "Slack in the Orca sidebar: switch workspace, see channels and DMs, read, reply in threads, mention people.",
+  "engines": {
+    "orca": ">=1.4.248"
+  },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "main": "src/worker.ts",
+  "contributes": {
+    "panels": [
+      {
+        "id": "slack-orca",
+        "title": "Slack",
+        "icon": "bell",
+        "entry": "panel/index.html"
+      }
+    ]
+  },
+  "capabilities": [
+    {
+      "kind": "storage:own"
+    },
+    {
+      "kind": "secrets:own"
+    }
+  ]
+}

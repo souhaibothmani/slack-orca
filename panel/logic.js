@@ -1,0 +1,423 @@
+// The panel's pure logic, with no DOM: Slack text in and out, mentions, lists and times.
+// Tested in Node by test/logic.test.mjs.
+
+// ---------- times ----------
+
+/** Slack timestamps ("1733048000.123456") compare as numbers; strings keep the microseconds. */
+export function cmpTs(a, b) {
+  const [as, af = ''] = String(a).split('.')
+  const [bs, bf = ''] = String(b).split('.')
+  if (as.length !== bs.length) return as.length - bs.length
+  if (as !== bs) return as < bs ? -1 : 1
+  const x = af.padEnd(6, '0')
+  const y = bf.padEnd(6, '0')
+  return x === y ? 0 : x < y ? -1 : 1
+}
+
+export const tsDate = (ts) => new Date(Number(String(ts).split('.')[0]) * 1000)
+
+export function clock(ts) {
+  const d = tsDate(ts)
+  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
+}
+
+const dayKey = (d) => `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`
+
+export function dayLabel(ts, now = new Date()) {
+  const d = tsDate(ts)
+  const yesterday = new Date(now)
+  yesterday.setDate(now.getDate() - 1)
+  if (dayKey(d) === dayKey(now)) return 'Today'
+  if (dayKey(d) === dayKey(yesterday)) return 'Yesterday'
+  const opts = { weekday: 'short', day: 'numeric', month: 'short' }
+  if (d.getFullYear() !== now.getFullYear()) opts.year = 'numeric'
+  return d.toLocaleDateString('en-GB', opts)
+}
+
+export const sameDay = (a, b) => dayKey(tsDate(a)) === dayKey(tsDate(b))
+
+const SYSTEM = new Set(['channel_join', 'channel_leave', 'channel_topic', 'channel_purpose', 'channel_name', 'group_join', 'group_leave', 'group_topic', 'group_purpose', 'channel_archive', 'pinned_item'])
+export const isSystem = (m) => SYSTEM.has(m.subtype)
+
+/** Slack shows the name again after 5 minutes, a new day, or another author. */
+export function startsGroup(prev, m) {
+  if (!prev || isSystem(m) || isSystem(prev)) return true
+  if (prev.user !== m.user || prev.botName !== m.botName) return true
+  if (!sameDay(prev.ts, m.ts)) return true
+  return Number(String(m.ts).split('.')[0]) - Number(String(prev.ts).split('.')[0]) > 300
+}
+
+// ---------- pages of messages ----------
+
+/**
+ * The newest page replaces everything from its first message on: catches edits, deletes, replies.
+ * When more messages arrived than one page holds (`pageHasMore` and the page starts after the last
+ * message shown), keeping the old ones would hide a gap: start again from the page (`reset`).
+ */
+export function mergeLatest(messages, page, pageHasMore = false) {
+  if (!page.length) return { messages: [], reset: true }
+  const first = page[0].ts
+  const last = messages[messages.length - 1]
+  if (pageHasMore && (!last || cmpTs(last.ts, first) < 0)) return { messages: page, reset: true }
+  return { messages: [...messages.filter((m) => cmpTs(m.ts, first) < 0), ...page], reset: false }
+}
+
+export function prependOlder(messages, page) {
+  if (!messages.length) return page
+  const first = messages[0].ts
+  return [...page.filter((m) => cmpTs(m.ts, first) < 0), ...messages]
+}
+
+// ---------- people and conversations ----------
+
+export function indexTeam(team, extra = []) {
+  const users = new Map()
+  const handles = new Map()
+  for (const u of [...(team?.users ?? []), ...extra]) {
+    users.set(u.id, u)
+    handles.set(u.handle, u)
+  }
+  const convs = new Map((team?.convs ?? []).map((c) => [c.id, c]))
+  return { users, handles, convs, selfId: team?.selfId ?? '' }
+}
+
+export function userLabel(ctx, id) {
+  if (id === 'USLACKBOT') return 'Slackbot'
+  return ctx.users.get(id)?.label ?? id
+}
+
+/** "mpdm-anna--bob--carl-1" -> "Anna, Bob, Carl", without yourself. */
+export function groupTitle(ctx, name) {
+  const handles = String(name).replace(/^mpdm-/, '').replace(/-\d+$/, '').split('--').filter(Boolean)
+  const self = ctx.users.get(ctx.selfId)?.handle
+  const names = handles.filter((h) => h !== self).map((h) => ctx.handles.get(h)?.label ?? h)
+  return names.join(', ') || name
+}
+
+export function convTitle(ctx, conv) {
+  if (!conv) return 'Conversation'
+  if (conv.kind === 'dm') {
+    const label = userLabel(ctx, conv.userId)
+    return conv.userId === ctx.selfId ? `${label} (you)` : label
+  }
+  if (conv.kind === 'group') return groupTitle(ctx, conv.name)
+  return conv.name
+}
+
+const fold = (s) =>
+  String(s)
+    .normalize('NFD')
+    .replace(/[̀-ͯ]/g, '')
+    .toLowerCase()
+
+/** Every word of the query starts a word of the text: "ro va" finds "Robin Vale". */
+export function matches(text, query) {
+  const words = fold(text).split(/[\s._\-,()]+/).filter(Boolean)
+  const asked = fold(query).split(/\s+/).filter(Boolean)
+  return asked.every((q) => words.some((w) => w.startsWith(q)))
+}
+
+/** Sidebar sections: channels (public and private), then DMs and group DMs, each by name. */
+export function sections(ctx, convs, query = '') {
+  const named = convs
+    .filter((c) => !(c.kind === 'dm' && ctx.users.get(c.userId)?.deleted))
+    .map((c) => ({ conv: c, title: convTitle(ctx, c) }))
+    .filter((x) => !query.trim() || matches(x.title, query))
+  const byTitle = (a, b) => fold(a.title).localeCompare(fold(b.title))
+  return {
+    channels: named.filter((x) => x.conv.kind === 'channel' || x.conv.kind === 'private').sort(byTitle),
+    dms: named.filter((x) => x.conv.kind === 'dm' || x.conv.kind === 'group').sort(byTitle)
+  }
+}
+
+// ---------- incoming text: Slack mrkdwn to a small tree ----------
+
+const EMOJI = {
+  smile: '😄', smiley: '😃', grinning: '😀', grin: '😁', joy: '😂', rofl: '🤣', sweat_smile: '😅', laughing: '😆',
+  wink: '😉', blush: '😊', slightly_smiling_face: '🙂', upside_down_face: '🙃', heart_eyes: '😍', kissing_heart: '😘',
+  thinking_face: '🤔', neutral_face: '😐', expressionless: '😑', unamused: '😒', roll_eyes: '🙄', grimacing: '😬',
+  relieved: '😌', pensive: '😔', sleepy: '😪', sleeping: '😴', mask: '😷', sunglasses: '😎', nerd_face: '🤓',
+  confused: '😕', worried: '😟', open_mouth: '😮', astonished: '😲', flushed: '😳', pleading_face: '🥺', cry: '😢',
+  sob: '😭', scream: '😱', angry: '😠', rage: '😡', exploding_head: '🤯', partying_face: '🥳', star_struck: '🤩',
+  hugging_face: '🤗', shushing_face: '🤫', face_with_hand_over_mouth: '🤭', melting_face: '🫠', saluting_face: '🫡',
+  eyes: '👀', '+1': '👍', thumbsup: '👍', '-1': '👎', thumbsdown: '👎', ok_hand: '👌', clap: '👏', pray: '🙏',
+  raised_hands: '🙌', muscle: '💪', wave: '👋', point_up: '☝️', point_right: '👉', point_left: '👈', v: '✌️',
+  crossed_fingers: '🤞', handshake: '🤝', heart: '❤️', broken_heart: '💔', fire: '🔥', '100': '💯', tada: '🎉',
+  sparkles: '✨', star: '⭐', boom: '💥', rocket: '🚀', white_check_mark: '✅', heavy_check_mark: '✔️', x: '❌',
+  warning: '⚠️', question: '❓', exclamation: '❗', bulb: '💡', memo: '📝', pushpin: '📌', calendar: '📅',
+  date: '📅', email: '📧', phone: '📱', computer: '💻', bug: '🐛', lock: '🔒', key: '🔑', moneybag: '💰',
+  chart_with_upwards_trend: '📈', hourglass: '⌛', alarm_clock: '⏰', coffee: '☕', beer: '🍺', pizza: '🍕',
+  see_no_evil: '🙈', skull: '💀', ghost: '👻', robot_face: '🤖', zap: '⚡', sunny: '☀️', rainbow: '🌈',
+  arrow_right: '➡️', arrow_left: '⬅️', arrow_up: '⬆️', arrow_down: '⬇️', heavy_plus_sign: '➕', red_circle: '🔴',
+  large_green_circle: '🟢', large_blue_circle: '🔵', white_circle: '⚪', black_circle: '⚫', speech_balloon: '💬',
+  link: '🔗', gift: '🎁', trophy: '🏆', medal: '🏅', crown: '👑', gem: '💎', money_with_wings: '💸', ok: '🆗',
+  new: '🆕', sos: '🆘', no_entry: '⛔', stop_sign: '🛑', checkered_flag: '🏁', triangular_flag_on_post: '🚩'
+}
+
+export function emoji(name) {
+  return EMOJI[String(name).replace(/::skin-tone-\d$/, '')] ?? null
+}
+
+export const unescape = (s) => String(s).replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&')
+
+/** One <…> entity of Slack text as a node. */
+function entity(inner, ctx) {
+  const bar = inner.indexOf('|')
+  const target = bar < 0 ? inner : inner.slice(0, bar)
+  const label = bar < 0 ? '' : unescape(inner.slice(bar + 1))
+  if (target.startsWith('@')) {
+    const id = target.slice(1)
+    const name = ctx.users.has(id) || !label ? userLabel(ctx, id) : label
+    return { t: 'user', id, label: '@' + name.replace(/^@/, ''), me: id === ctx.selfId }
+  }
+  if (target.startsWith('#')) {
+    const id = target.slice(1)
+    const conv = ctx.convs.get(id)
+    return { t: 'channel', id, label: '#' + (conv?.name || label || id) }
+  }
+  if (target.startsWith('!')) {
+    const word = target.slice(1)
+    if (word === 'here' || word === 'channel' || word === 'everyone') return { t: 'special', label: '@' + word, me: true }
+    if (word.startsWith('subteam^')) return { t: 'special', label: label || '@group', me: false }
+    return { t: 'text', v: label || word }
+  }
+  const url = unescape(target)
+  return { t: 'link', url, label: label || url }
+}
+
+const STYLES = [
+  { mark: '*', t: 'b' },
+  { mark: '_', t: 'i' },
+  { mark: '~', t: 's' }
+]
+
+/** *bold*, _italic_, ~strike~ inside plain text (entities and code are cut out before). */
+function styled(text) {
+  let best = null
+  for (const s of STYLES) {
+    const m = s.mark === '*' ? '\\*' : s.mark
+    const re = new RegExp(`(^|[^\\w${m}])${m}(?=\\S)([^${m}\\n]*?\\S)${m}(?![\\w${m}])`)
+    const found = re.exec(text)
+    if (found && (!best || found.index + found[1].length < best.start)) {
+      best = { s, start: found.index + found[1].length, end: found.index + found[0].length, inner: found[2] }
+    }
+  }
+  if (!best) return text ? [{ t: 'text', v: unescape(text) }] : []
+  return [
+    ...(best.start ? [{ t: 'text', v: unescape(text.slice(0, best.start)) }] : []),
+    { t: best.s.t, children: styled(best.inner) },
+    ...styled(text.slice(best.end))
+  ]
+}
+
+/** One line: entities, `code` and :emoji: first, then styles in the text between. */
+export function inline(line, ctx) {
+  const out = []
+  const re = /<([^<>\n]+)>|`([^`\n]+)`|:([a-z0-9_+'-]+(?:::skin-tone-\d)?):/g
+  let last = 0
+  let found
+  const plain = []
+  const flush = () => {
+    if (!plain.length) return
+    out.push(...styled(plain.join('')))
+    plain.length = 0
+  }
+  while ((found = re.exec(line))) {
+    if (found[3] !== undefined && !emoji(found[3])) {
+      // ":foo:smile:": the closing colon of an unknown name may open the next one.
+      re.lastIndex = found.index + 1
+      continue
+    }
+    plain.push(line.slice(last, found.index))
+    last = found.index + found[0].length
+    if (found[1] !== undefined) {
+      flush()
+      out.push(entity(found[1], ctx))
+    } else if (found[2] !== undefined) {
+      flush()
+      out.push({ t: 'code', v: unescape(found[2]) })
+    } else {
+      plain.push(emoji(found[3]))
+    }
+  }
+  plain.push(line.slice(last))
+  flush()
+  return out
+}
+
+/** Each <…> entity as its label and the rest unescaped, with no styles or emoji: code blocks. */
+function literal(text, ctx, onEntity) {
+  let out = ''
+  let last = 0
+  for (const found of String(text).matchAll(/<([^<>\n]+)>/g)) {
+    out += unescape(text.slice(last, found.index))
+    last = found.index + found[0].length
+    const node = entity(found[1], ctx)
+    const after = text.slice(last, last + 1)
+    out += onEntity ? onEntity(node, found[1], found[0], out, after) : node.t === 'text' ? node.v : node.label
+  }
+  return out + unescape(text.slice(last))
+}
+
+/** Plain text of a node tree, for previews. */
+export function plain(nodes) {
+  return nodes.map((n) => (n.children ? plain(n.children) : n.v ?? n.label ?? '')).join('')
+}
+
+/** Blocks: { t: 'p' | 'quote', lines: Node[][] } and { t: 'pre', v }. */
+export function parse(text, ctx) {
+  const blocks = []
+  const parts = String(text ?? '').split(/```/)
+  // An unclosed fence stays text: join it back onto the text before it.
+  if (parts.length % 2 === 0) parts.push(parts.splice(-2).join('```'))
+  parts.forEach((part, i) => {
+    // Odd parts sit between ``` fences.
+    if (i % 2 === 1) {
+      const lines = part.replace(/^\n/, '').replace(/\n$/, '').split('\n')
+      blocks.push({ t: 'pre', v: lines.map((l) => literal(l, ctx)).join('\n') })
+      return
+    }
+    let source = part
+    if (i > 0) source = source.replace(/^\n/, '')
+    if (i < parts.length - 1) source = source.replace(/\n$/, '')
+    if (!source && parts.length > 1) return
+    for (const line of source.split('\n')) {
+      const quote = /^&gt;\s?/.exec(line)
+      const kind = quote ? 'quote' : 'p'
+      const nodes = inline(quote ? line.slice(quote[0].length) : line, ctx)
+      const prev = blocks[blocks.length - 1]
+      if (prev && prev.t === kind) prev.lines.push(nodes)
+      else blocks.push({ t: kind, lines: [nodes] })
+    }
+  })
+  return blocks
+}
+
+// ---------- outgoing text: what was typed to Slack text ----------
+
+const escapeSlack = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+
+const SPECIALS = [
+  { label: '@here', token: '<!here>' },
+  { label: '@channel', token: '<!channel>' },
+  { label: '@everyone', token: '<!everyone>' }
+]
+
+/**
+ * `tokens` are what the composer inserted: { label: '@Robin Vale', token: '<@U123>' }. Each
+ * label still in the text, as a whole word, becomes its token; the rest is escaped as Slack asks.
+ */
+export function encode(text, tokens = []) {
+  // A token marked `once` (a link found when editing) is used for one occurrence only, in order:
+  // the same word elsewhere in the text stays plain instead of becoming the link too.
+  // `nth` says which occurrence of its label it was (0 = the first), so the link stays on its word.
+  const byLabel = new Map()
+  for (const x of [...tokens, ...SPECIALS]) {
+    const label = escapeSlack(x.label)
+    const entry = byLabel.get(label) ?? { always: null, once: new Map(), seen: 0 }
+    if (x.once) entry.once.set(x.nth ?? entry.once.size, x.token)
+    else entry.always ??= x.token
+    byLabel.set(label, entry)
+  }
+  const labels = [...byLabel.keys()].sort((a, b) => b.length - a.length)
+  const escaped = escapeSlack(text)
+  if (!labels.length) return escaped
+  const re = new RegExp(`(^|[^\\w@#])(${labels.map(escapeRe).join('|')})(?![\\w])`, 'g')
+  return escaped.replace(re, (_, before, label) => {
+    const entry = byLabel.get(label)
+    const nth = entry.seen++
+    // A link found when editing wins over a mention with the same label: "@here" as a link text
+    // must not become a real @here that notifies the channel.
+    return before + (entry.once.get(nth) ?? entry.always ?? label)
+  })
+}
+
+/** How many times `label` stands as a whole word in `text`, with encode's rule. */
+function count(text, label) {
+  const re = new RegExp(`(^|[^\\w@#])(${escapeRe(label)})(?![\\w])`, 'g')
+  return [...text.matchAll(re)].length
+}
+
+/** Slack text back to what the composer shows when editing, with the tokens to re-encode it. */
+export function decode(text, ctx) {
+  const tokens = []
+  /** Two mentions that show the same name keep apart: the second gets its id. */
+  const add = (label, token, extra = {}) => {
+    const clash = tokens.some((x) => x.label === label && x.token !== token && !x.once && !extra.once)
+    const name = clash ? `${label} (${ctx.users.get(token.slice(2, -1))?.handle ?? token.slice(2, -1)})` : label
+    tokens.push({ label: name, token, ...extra })
+    return name
+  }
+  const out = literal(String(text ?? ''), ctx, (node, inner, whole, before, after) => {
+    if (node.t === 'user') return add(node.label, `<@${node.id}>`)
+    if (node.t === 'channel') return add(node.label, `<#${node.id}>`)
+    if (node.t === 'special' && inner.startsWith('!subteam^')) return add(node.label, `<${inner.split('|')[0]}>`)
+    if (node.t === 'link' && node.label !== node.url) {
+      // A link glued to a word ("foo<url|bar>", "<url|PR>s") cannot be found again as a whole word,
+      // and its url glued to the word would be a wrong link: keep the text right, drop the link.
+      if (/\w$/.test(before) || /^\w/.test(after)) return node.label
+      return add(node.label, whole, { once: true, nth: count(before, node.label) })
+    }
+    if (node.t === 'link') return node.url
+    return node.t === 'text' ? node.v : node.label
+  })
+  return { text: out, tokens }
+}
+
+// ---------- the mention picker ----------
+
+/** The @word or #word being typed just before the caret, if any. */
+export function mentionAt(text, caret) {
+  const before = String(text).slice(0, caret)
+  const m = /(?:^|[\s(])([@#])([^\s@#]{0,40})$/.exec(before)
+  if (!m) return null
+  return { trigger: m[1], query: m[2], start: caret - m[2].length - 1 }
+}
+
+export function suggest(ctx, convs, trigger, query, limit = 8) {
+  if (trigger === '#') {
+    return convs
+      .filter((c) => (c.kind === 'channel' || c.kind === 'private') && (!query || matches(c.name, query)))
+      .sort((a, b) => a.name.localeCompare(b.name))
+      .slice(0, limit)
+      .map((c) => ({ key: c.id, label: '#' + c.name, sub: c.kind === 'private' ? 'private' : '', token: `<#${c.id}>` }))
+  }
+  const specials = SPECIALS.filter((s) => s.label.slice(1).startsWith(fold(query))).map((s) => ({
+    key: s.token,
+    label: s.label,
+    sub: s.label === '@here' ? 'people online in this conversation' : 'everyone in this conversation',
+    token: s.token
+  }))
+  const people = [...ctx.users.values()]
+    .filter((u) => !u.deleted && u.id !== 'USLACKBOT' && (!query || matches(`${u.label} ${u.realName} ${u.handle}`, query)))
+    .sort((a, b) => {
+      const pa = fold(a.label).startsWith(fold(query)) ? 0 : 1
+      const pb = fold(b.label).startsWith(fold(query)) ? 0 : 1
+      return pa - pb || fold(a.label).localeCompare(fold(b.label))
+    })
+    .slice(0, limit)
+    .map((u) => ({ key: u.id, label: '@' + u.label, sub: u.realName && u.realName !== u.label ? u.realName : '@' + u.handle, token: `<@${u.id}>` }))
+  return [...people, ...(query ? specials : [])].slice(0, limit)
+}
+
+/** Two people with the same name: the second gets its handle, so each label maps to one token. */
+export function uniqueLabel(tokens, pick, ctx) {
+  const clash = tokens.some((x) => x.label === pick.label && x.token !== pick.token)
+  if (!clash) return pick.label
+  const handle = ctx.users.get(pick.key)?.handle
+  return handle ? `${pick.label} (${handle})` : `${pick.label} (${pick.key})`
+}
+
+// ---------- links ----------
+
+/** The message in Slack's own app: https://team.slack.com/archives/C1/p1733048000123456 */
+export function archiveUrl(base, channel, ts, threadTs) {
+  if (!base) return null
+  const root = base.endsWith('/') ? base : base + '/'
+  const p = ts ? `/p${String(ts).replace('.', '')}` : ''
+  const thread = ts && threadTs && threadTs !== ts ? `?thread_ts=${threadTs}&cid=${channel}` : ''
+  return `${root}archives/${channel}${p}${thread}`
+}
+
+export const safeUrl = (url) => /^(https?:|mailto:)/i.test(String(url))
