@@ -34,7 +34,8 @@ chats, and up to 400 profile pictures are kept in the plugin's storage, per work
 shows them at once and refreshes from Slack in the background. Disconnecting a workspace deletes
 them. Profile pictures come from Slack's public CDN, fetched without the token.
 
-The composer: Enter sends, Shift+Enter adds a line. Type `@` for people (and `@here`, `@channel`,
+The composer: Enter sends, Shift+Enter adds a line. The smile in the format bar opens an emoji
+picker (search, Enter or click puts the emoji where the caret was). Type `@` for people (and `@here`, `@channel`,
 `@everyone`) or `#` for channels; arrows and Enter or Tab pick. Mentions go out as real Slack
 mentions, so people get notified. The paperclip attaches files (up to 10, 20 MB each); a pasted
 screenshot becomes an attachment.

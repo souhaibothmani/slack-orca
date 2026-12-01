@@ -208,6 +208,8 @@ const S = {
   profile: null,
   emojiFor: null,
   emojiQuery: '',
+  /** The emoji picker of a message box: { field, at (the caret, as plain positions), query }. */
+  emojiInto: null,
   /** Files waiting to be sent, per composer: key -> [{ id, file }]. */
   attach: new Map(),
   /** Thumbnail url -> data: URL, 'loading' or 'error'. */
@@ -361,6 +363,7 @@ function go(nav) {
   S.profile = null
   S.emojiFor = null
   S.linkFor = null
+  S.emojiInto = null
   try {
     localStorage.setItem(NAV_KEY, JSON.stringify(nav))
   } catch {}
@@ -1439,6 +1442,7 @@ function openEmoji(e, m) {
   e.stopPropagation()
   S.emojiFor = S.emojiFor === m.ts ? null : m.ts
   S.emojiQuery = ''
+  S.emojiInto = null
   S.profile = null
   render()
 }
@@ -1779,6 +1783,7 @@ function editor() {
     'div',
     { class: 'editing' },
     formatBar('edit'),
+    emojiIntoPicker('edit'),
     h(
       'div',
       { class: 'compose-wrap' },
@@ -1912,10 +1917,8 @@ function applyMark(field, kind) {
   render()
 }
 
-/** Opens the small URL field for a link on the selected text (or on the URL itself). */
-function startLink(field) {
-  const el = fieldEl(field)
-  if (!el) return
+/** The selection in `el` as plain positions (the end of the box when it is elsewhere). */
+function savedAt(el) {
   const sel = document.getSelection()
   let range = sel?.rangeCount ? sel.getRangeAt(0).cloneRange() : null
   if (!range || !el.contains(range.commonAncestorContainer)) {
@@ -1924,9 +1927,104 @@ function startLink(field) {
     range.collapse(false)
   }
   // Plain positions: a live Range would move with the box on the next redraw.
-  S.linkFor = { field, at: { sc: range.startContainer, so: range.startOffset, ec: range.endContainer, eo: range.endOffset }, url: '' }
+  return { sc: range.startContainer, so: range.startOffset, ec: range.endContainer, eo: range.endOffset }
+}
+
+/** A Range back from savedAt; the end of the box when those nodes are gone. */
+function rangeAt(el, at) {
+  const range = document.createRange()
+  try {
+    range.setStart(at.sc, at.so)
+    range.setEnd(at.ec, at.eo)
+  } catch {
+    range.selectNodeContents(el)
+    range.collapse(false)
+  }
+  if (!el.contains(range.commonAncestorContainer)) {
+    range.selectNodeContents(el)
+    range.collapse(false)
+  }
+  return range
+}
+
+/** Opens the small URL field for a link on the selected text (or on the URL itself). */
+function startLink(field) {
+  const el = fieldEl(field)
+  if (!el) return
+  S.emojiInto = null
+  S.linkFor = { field, at: savedAt(el), url: '' }
   render()
   fieldEl('link-url')?.focus()
+}
+
+/** Opens the emoji picker of a message box, remembering where the caret was. */
+function startEmoji(e, field) {
+  e.stopPropagation()
+  const el = fieldEl(field)
+  if (!el) return
+  if (S.emojiInto?.field === field) return closeEmojiInto()
+  S.emojiInto = { field, at: savedAt(el), query: '' }
+  S.emojiFor = null
+  S.linkFor = null
+  render()
+  fieldEl(`emoji-into-${field}`)?.focus()
+}
+
+function closeEmojiInto() {
+  const field = S.emojiInto?.field
+  S.emojiInto = null
+  render()
+  if (field) fieldEl(field)?.focus()
+}
+
+/** Puts the emoji where the caret was, as the character (Slack shows it the same). */
+function insertEmoji(name) {
+  const into = S.emojiInto
+  const char = emoji(name)
+  if (!into || !char) return
+  const el = fieldEl(into.field)
+  S.emojiInto = null
+  if (!el) return render()
+  el.focus()
+  const range = rangeAt(el, into.at)
+  const sel = document.getSelection()
+  sel.removeAllRanges()
+  sel.addRange(range)
+  insertPlain(char)
+  syncField(into.field)
+  render()
+}
+
+function emojiIntoPicker(field) {
+  if (S.emojiInto?.field !== field) return null
+  const names = searchEmoji(S.emojiInto.query.trim().toLowerCase())
+  return h(
+    'div',
+    { class: 'popover emoji-pop emoji-into', onclick: (e) => e.stopPropagation() },
+    h('input', {
+      class: 'field small',
+      key: `emoji-into-${field}`,
+      keep: true,
+      value: S.emojiInto.query,
+      placeholder: 'Search emoji',
+      'aria-label': 'Search emoji',
+      // A kept field keeps its first handlers: they read the state now.
+      oninput: (e) => S.emojiInto && ((S.emojiInto.query = e.target.value), render()),
+      onkeydown: (e) => {
+        if (e.key === 'Escape') return e.preventDefault(), closeEmojiInto()
+        if (e.key !== 'Enter' || !S.emojiInto) return
+        e.preventDefault()
+        const best = searchEmoji(S.emojiInto.query.trim().toLowerCase(), 1)[0]
+        if (best) insertEmoji(best)
+      }
+    }),
+    h(
+      'div',
+      { class: 'emoji-grid' },
+      names.map((n) => h('button', { class: 'emoji', 'aria-label': n, 'data-tip': `:${n}:`, onmousedown: (e) => e.preventDefault(), onclick: () => insertEmoji(n) }, emoji(n))),
+      names.length ? null : h('span', { class: 'muted' }, 'No emoji.')
+    )
+  )
 }
 
 function addLink() {
@@ -1941,19 +2039,7 @@ function addLink() {
   S.linkFor = null
   if (!el) return render()
   el.focus()
-  const range = document.createRange()
-  try {
-    range.setStart(l.at.sc, l.at.so)
-    range.setEnd(l.at.ec, l.at.eo)
-  } catch {
-    range.selectNodeContents(el)
-    range.collapse(false)
-  }
-  if (!el.contains(range.commonAncestorContainer)) {
-    range.selectNodeContents(el)
-    range.collapse(false)
-  }
-  insertLink(range, url)
+  insertLink(rangeAt(el, l.at), url)
   syncField(l.field)
   render()
 }
@@ -2082,6 +2168,7 @@ function formatBar(field) {
     tool('quote', 'Quote', () => applyMark(field, 'quote')),
     h('span', { class: 'fmt-sep' }),
     tool('link', 'Link (Cmd+Shift+U)', () => startLink(field)),
+    tool('smile', 'Emoji', (e) => startEmoji(e, field)),
     S.linkFor?.field === field
       ? h(
           'span',
@@ -2142,6 +2229,7 @@ function composer(placeholder, extra) {
         )
       : null,
     formatBar(field),
+    emojiIntoPicker(field),
     h(
       'div',
       { class: 'compose-wrap' },
@@ -2731,10 +2819,11 @@ document.addEventListener('keydown', (e) => {
 
 // A click anywhere else closes the workspace menu, the profile card and the emoji picker.
 document.addEventListener('click', () => {
-  if (S.menu || S.profile || S.emojiFor) {
+  if (S.menu || S.profile || S.emojiFor || S.emojiInto) {
     S.menu = false
     S.profile = null
     S.emojiFor = null
+    S.emojiInto = null
     render()
   }
 })

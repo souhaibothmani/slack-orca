@@ -451,6 +451,21 @@ await page.keyboard.press('Enter')
 await page.waitForTimeout(300)
 if (!(await page.isVisible('text=Fixed now.'))) fail('edit not shown')
 
+// Emoji in the text: the smile in the format bar opens a picker; the pick goes where the caret was.
+await page.click(compose)
+await page.keyboard.type('ship it ')
+await page.click('.format-bar [aria-label="Emoji"]')
+await page.waitForSelector('.emoji-into')
+if ((await focused()) !== 'Search emoji') fail('emoji search not focused')
+await page.keyboard.type('tada')
+await snap('8a-emoji-into')
+await page.keyboard.press('Enter')
+if (await page.isVisible('.emoji-into')) fail('emoji picker still open after the pick')
+await page.keyboard.type(' now')
+await page.keyboard.press('Enter')
+await page.waitForTimeout(300)
+if ((await get('__sent')).at(-1)?.text !== 'ship it 🎉 now') fail('emoji in text: ' + JSON.stringify((await get('__sent')).at(-1)))
+
 // Delete asks first.
 const last = page.locator('.msg', { hasText: 'line two' })
 await last.hover()
