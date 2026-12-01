@@ -1188,6 +1188,7 @@ function manifestBox() {
       await navigator.clipboard.writeText(MANIFEST_TEXT)
       done = true
     } catch {
+      field()?.focus()
       field()?.select()
       try {
         done = document.execCommand('copy')
