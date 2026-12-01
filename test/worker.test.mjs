@@ -362,7 +362,7 @@ test('activity loop: searches, finds what is new, notifies mentions, badges per 
   assert.deepEqual(totals.T1, { unread: 1, mentions: 1 })
   assert.equal(shown.length, 1)
   assert.match(shown[0].title, /Robin V in #general/)
-  assert.equal(shown[0].body, 'ping @Souhaib'.replace('Souhaib', 'Sam'))
+  assert.equal(shown[0].body, 'ping @Sam')
   assert.ok(posts.some((p) => p.event === 'activity.changed'))
   await tick()
   assert.equal(shown.length, 1, 'not notified twice')
