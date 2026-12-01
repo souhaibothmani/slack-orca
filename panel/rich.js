@@ -98,7 +98,8 @@ function styleMarks(el) {
 }
 
 function ser(node, open) {
-  if (node.nodeType === 3) return escapeSlack(node.data.replace(/\u00a0/g, ' ').replace(/\u200b/g, ''))
+  // Control characters never come from typing; dropping them keeps the block marker unforgeable.
+  if (node.nodeType === 3) return escapeSlack(node.data.replace(/\u00a0/g, ' ').replace(/[\u200b\u0000-\u0008\u000b-\u001f]/g, ''))
   if (node.nodeType !== 1) return ''
   const el = node
   if (el.dataset?.token) return el.dataset.token
@@ -114,7 +115,7 @@ function ser(node, open) {
   const inner = [...el.childNodes].map((c) => ser(c, new Set([...open, ...marks]))).join('')
   let out = marks.reduce((acc, m) => wrap(m, acc), inner)
   if (tag === 'blockquote')
-    out = out
+    out = lines(out)
       .replace(/\n$/, '')
       .split('\n')
       .map((l) => '&gt; ' + l)
@@ -128,14 +129,16 @@ function ser(node, open) {
 const BLOCK = '\u0001'
 
 /** The box's content as Slack text, ready to send. */
-export function serializeRich(el) {
-  return [...el.childNodes]
-    .map((c) => ser(c, new Set()))
-    .join('')
+/** Block markers to line breaks: one per block edge, none at the very start or end. */
+function lines(text) {
+  return text
     .replace(/\u200b/g, '')
     .replace(/^\u0001+|\u0001+$/g, '')
     .replace(/\n?\u0001+\n?/g, '\n')
-    .replace(/\n$/, '')
+}
+
+export function serializeRich(el) {
+  return lines([...el.childNodes].map((c) => ser(c, new Set())).join('')).replace(/\n$/, '')
 }
 
 /** Quote on the current paragraph, or off when the caret is in a quote. */
