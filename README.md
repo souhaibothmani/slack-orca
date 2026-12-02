@@ -71,7 +71,7 @@ Limits of this way:
   until you open it here or write in it (your own message counts as read, as in Slack).
 - Search returns one message when several are close together, so a count can be lower than Slack's.
 - Your search settings in Slack (excluded channels) also apply here.
-- It runs while Orca's plugin worker runs.
+- It runs while Orca's plugin worker runs: always while the plugin is enabled (see **Notifications**).
 
 An open chat also asks for its newest messages every 6 s while the panel is visible.
 
@@ -95,6 +95,12 @@ a reply opens its thread. New messages of one chat replace the chat's earlier no
 Without alerter (or off a Mac), Orca's own notification is shown (title and text only, and Orca
 tells the plugin nothing about a click). The panel then opens that chat if you come back to it
 within a minute.
+
+The status bar shows `# N`: the unread DMs, group DMs and mentions of every connected workspace
+(the red badges of the panel), hidden when there are none. Because the plugin has a status bar
+item, Orca keeps its worker running while the plugin is enabled, so new messages are found and
+notified also with the panel closed (without it, Orca stops an idle worker after a few minutes).
+A click on the item does nothing: Orca gives a plugin no way to open its panel from there.
 
 ## Update (keeps your workspaces)
 
@@ -163,7 +169,7 @@ and `files.completeUploadExternal`.
 ## Not in this version
 
 - Exact unread counts for channels as Slack shows them: Slack has no public call for all of them.
-- Notifications while Orca's plugin worker is stopped.
+- Notifications while the plugin is disabled or Orca is closed.
 
 ## Develop
 

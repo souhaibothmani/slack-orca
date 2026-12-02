@@ -109,6 +109,7 @@ function fakeSlack() {
   }
 }
 
+let failStatusBar = false
 function fakeOrca({ keychain = true, storage: shared, secrets: sharedSecrets } = {}) {
   const handlers = {}
   const shown = []
@@ -119,9 +120,12 @@ function fakeOrca({ keychain = true, storage: shared, secrets: sharedSecrets } =
   const storage = shared ?? new Map()
   const secrets = sharedSecrets ?? new Map()
   const posts = []
+  const hostCalls = []
   const orca = {
     host: {
       call: async (name, params) => {
+        hostCalls.push({ name, params })
+        if (name === 'statusBar.update' && failStatusBar) throw new Error('no status bar')
         if (name === 'secrets.protection') return { status: keychain ? 'os-keyring' : 'unavailable' }
         if (name === 'notifications.show') return shown.push(params), { delivered: true }
         return null
@@ -158,12 +162,16 @@ function fakeOrca({ keychain = true, storage: shared, secrets: sharedSecrets } =
   const settle = async () => {
     for (let i = 0; i < 50; i++) await new Promise((r) => realTimeout(r, 0))
   }
-  return { ask, storage, secrets, posts, shown, tick, start, settle }
+  const callsOf = (name) => hostCalls.filter((c) => c.name === name).map((c) => c.params)
+  return { ask, storage, secrets, posts, shown, tick, start, settle, callsOf }
 }
 
 // No alerter: a Mac with it installed shows no real notification while the tests run.
 useNotifyOptions({ alerter: null })
-beforeEach(fakeSlack)
+beforeEach(() => {
+  failStatusBar = false
+  fakeSlack()
+})
 
 test('connect: refuses bot tokens and missing scopes, keeps a good token in the keychain', async () => {
   const { ask, secrets, storage, posts } = fakeOrca()
@@ -552,6 +560,53 @@ test('a burst: the three newest messages, after one count of the rest; the newes
   )
   assert.equal(shown[0].title, 'Slack · Acme')
   assert.deepEqual((await ask('notify.pending', undefined)).target, { teamId: 'T1', channel: 'D1', ts: '605.000001', threadTs: null })
+})
+
+test('status bar: unread DMs and mentions of every workspace, hidden at none, asked only on a change', async () => {
+  const { ask, tick, callsOf } = fakeOrca()
+  await ask('ws.connect', { token: 'xoxp-acme' })
+  await tick()
+  assert.deepEqual(callsOf('statusBar.update'), [{ id: 'unread', visible: false }], 'a new worker hides what an earlier one showed')
+  slackState.matches = [
+    { type: 'im', channel: { id: 'D1' }, ts: '700.000001', user: 'U2', text: 'dm' },
+    { channel: { id: 'C1' }, ts: '701.000001', user: 'U2', text: 'ping <@U1>' },
+    { channel: { id: 'C1' }, ts: '699.000001', user: 'U2', text: 'no mention' }
+  ]
+  await tick()
+  assert.deepEqual(callsOf('statusBar.update').at(-1), { id: 'unread', text: '# 2', visible: true, tooltip: '2 unread DMs and mentions' })
+  await tick()
+  assert.equal(callsOf('statusBar.update').length, 2, 'same count: not asked again')
+  await ask('conv.read', { teamId: 'T1', channel: 'D1', ts: '700.000001' })
+  assert.equal(callsOf('statusBar.update').at(-1).text, '# 1')
+  await ask('conv.read', { teamId: 'T1', channel: 'C1', ts: '701.000001' })
+  assert.deepEqual(callsOf('statusBar.update').at(-1), { id: 'unread', visible: false })
+})
+
+test('status bar: a failed update is logged, never thrown, and asked again on the next change', async () => {
+  const { ask, tick, callsOf } = fakeOrca()
+  await ask('ws.connect', { token: 'xoxp-acme' })
+  await tick()
+  failStatusBar = true
+  slackState.matches = [{ type: 'im', channel: { id: 'D1' }, ts: '800.000001', user: 'U2', text: 'dm' }]
+  await tick()
+  assert.equal(callsOf('statusBar.update').length, 2)
+  failStatusBar = false
+  await ask('conv.read', { teamId: 'T1', channel: 'D1', ts: '800.000001' })
+  assert.deepEqual(callsOf('statusBar.update').at(-1), { id: 'unread', visible: false })
+})
+
+test('the search runs from the worker’s own clock, with no panel open', async () => {
+  const first = fakeOrca()
+  await first.ask('ws.connect', { token: 'xoxp-acme' })
+  await first.tick()
+  // A new worker (Orca started it for the status bar item): no panel ever asks anything.
+  const { tick, shown, callsOf } = fakeOrca({ storage: first.storage, secrets: first.secrets })
+  const before = calls.filter((c) => c.method === 'search.messages').length
+  slackState.matches = [{ type: 'im', channel: { id: 'D1' }, ts: '900.000001', user: 'U2', text: 'while away' }]
+  await tick()
+  assert.ok(calls.filter((c) => c.method === 'search.messages').length > before, 'searched without a panel')
+  assert.deepEqual(shown.map((n) => n.body), ['while away'])
+  assert.equal(callsOf('statusBar.update').at(-1).text, '# 1')
 })
 
 test('notification text: who, where, readable text, and the chat (or thread) it opens', async () => {

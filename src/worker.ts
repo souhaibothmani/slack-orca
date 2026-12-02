@@ -1211,6 +1211,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     slackRead.delete(teamId)
     queryForm.delete(teamId)
     pausedUntil.delete(teamId)
+    void updateBadge()
   }
   /** The last search answer per workspace, so a read mark recomputes without asking Slack again. */
   const lastHits = new Map<string, Hit[]>()
@@ -1287,7 +1288,29 @@ export default function activate(orca: OrcaWorkerApi): void {
       before.error !== error ||
       JSON.stringify([before.convs, before.threads, before.recent, before.muted]) !== JSON.stringify([convs, threads, activity.recent, activity.muted])
     if (changed) orca.panels.post('activity.changed', { activity, totals: totals() })
+    await updateBadge()
     return alerts
+  }
+
+  /** null: not known (a new worker; the bar keeps what an earlier one set until Orca restarts). */
+  let shownBadge: string | null = null
+  /**
+   * The status bar item: unread DMs, group DMs and mentions of every workspace (the panel's red
+   * badges), hidden at none. Declaring it also keeps this worker running while the plugin is
+   * enabled, so the search loop finds new messages with no panel open. Asked only on a change.
+   */
+  async function updateBadge(): Promise<void> {
+    const n = Object.values(totals()).reduce((sum, t) => sum + t.mentions, 0)
+    const text = n > 0 ? `# ${n > 999 ? '999+' : n}` : ''
+    if (text === shownBadge) return
+    shownBadge = text
+    try {
+      await orca.host.call('statusBar.update', text ? { id: 'unread', text, visible: true, tooltip: `${n} unread DMs and mentions` } : { id: 'unread', visible: false })
+    } catch (e) {
+      orca.log(`status bar: ${(e as Error).message}`)
+      // Asked again on the next change.
+      if (shownBadge === text) shownBadge = null
+    }
   }
 
   /** Slack's read marks for the conversations with messages newer than the plugin's mark. */
@@ -1441,9 +1464,15 @@ export default function activate(orca: OrcaWorkerApi): void {
     }
   }
 
+  // Right from the start, also with no workspace (an earlier worker's count may still show).
+  void updateBadge()
   stopLoop?.()
   const first = setTimeout(() => void pollAll(), 1500)
   const loop = setInterval(() => void pollAll(), ACTIVITY_MS)
+  // The worker's own clock, with or without a panel. Orca keeps the worker alive (status bar
+  // item); the clock alone must not hold a process (tests) open.
+  ;(loop as unknown as { unref?: () => void }).unref?.()
+  ;(first as unknown as { unref?: () => void }).unref?.()
   stopLoop = () => {
     clearTimeout(first)
     clearInterval(loop)
