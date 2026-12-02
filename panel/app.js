@@ -2661,8 +2661,10 @@ async function switchTo(teamId, seq) {
   if (!S.workspaces?.some((w) => w.teamId === teamId)) return false
   if (S.nav.team === teamId) return seq === jumpSeq
   if (!S.teams.has(teamId)) {
-    const answer = await request('team.load', { teamId }, { timeoutMs: 90_000 }).catch(() => null)
-    if (answer && S.workspaces?.some((w) => w.teamId === teamId)) S.teams.set(teamId, answer)
+    // Through run(): the spinner turns meanwhile, and a failure is shown and stops the jump.
+    const answer = await run(() => request('team.load', { teamId }, { timeoutMs: 90_000 }))
+    if (!answer) return false
+    if (S.workspaces?.some((w) => w.teamId === teamId)) S.teams.set(teamId, answer)
   }
   if (seq !== jumpSeq || !S.workspaces?.some((w) => w.teamId === teamId)) return false
   S.conv = null
@@ -2743,6 +2745,8 @@ async function runSearch(more = false) {
   if (!more && answers.every((x) => x.error)) s.error = answers[0].error
   Object.assign(s, { per, asked: query, loading: false, inFlight: null })
   render()
+  // "More" or a retry clicked while a new query waited for its pause: that query still runs.
+  if (more && s.query.trim() && s.query.trim() !== s.asked) searchLater()
 }
 
 /** Channels, DMs and people whose name matches, in every workspace: the fast way to a chat. */
@@ -3228,6 +3232,7 @@ orca.plugin.on('team.changed', async ({ teamId }) => {
 
 orca.plugin.on('ws.changed', ({ workspaces }) => {
   for (const id of S.teams.keys()) if (!workspaces.some((w) => w.teamId === id)) S.teams.delete(id)
+  for (const id of ctxMemo.keys()) if (!workspaces.some((w) => w.teamId === id)) ctxMemo.delete(id)
   setWorkspaces(workspaces)
 })
 
