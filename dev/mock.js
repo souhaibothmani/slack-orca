@@ -131,6 +131,8 @@ const answers = {
   // One workspace each: only that workspace's channels.
   'search.run': ({ teamId, query }) => {
     window.__searches = (window.__searches || []).concat([`${teamId}:${query}`])
+    // A test makes one workspace's search fail.
+    if (window.__failSearch === teamId) throw Object.assign(new Error('Slack asks to wait a moment.'), { code: 'rate_limited' })
     const q = query.toLowerCase()
     const t = teams[teamId]
     const kindOf = (id) => t.convs.find((c) => c.id === id)?.kind ?? 'channel'

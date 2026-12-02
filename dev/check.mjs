@@ -585,21 +585,35 @@ await page.keyboard.press('Control+f')
 await page.keyboard.press('Escape')
 await page.waitForSelector('.head >> text=Thread')
 
-// Chats by name in every workspace, before any message search: "robin" finds a DM in each.
+// A workspace whose search fails is said (not "no messages"); Enter asks only that one again.
 await page.keyboard.press('Control+f')
-await page.fill('[aria-label="Search messages"]', 'robin')
-await page.waitForSelector('.found-chat >> text=Robin Kay')
-if (!(await page.isVisible('.found-chat >> text=Robin Vale'))) fail('the DM of the current workspace is not offered')
-await snap('12b-search-chats')
-await page.click('.found-chat >> text=Robin Kay')
-await page.waitForSelector('.head .title >> text=Robin Kay')
-// A message of the other workspace (back in the first one now? no: still in Side Project) opens marked.
-await page.keyboard.press('Control+f')
+await page.evaluate(() => (window.__failSearch = 'T2'))
+await page.fill('[aria-label="Search messages"]', 'zzz-nothing')
+await page.keyboard.press('Enter')
+await page.waitForSelector('text=Side Project: Slack asks to wait a moment.')
+await page.evaluate(() => (window.__failSearch = null))
+await page.focus('[aria-label="Search messages"]')
+await page.keyboard.press('Enter')
+await page.waitForTimeout(300)
+if ((await get('__searches')).at(-1) !== 'T2:zzz-nothing' || (await get('__searches')).at(-2) === 'T1:zzz-nothing') fail('retry did not ask only the failed workspace: ' + JSON.stringify((await get('__searches')).slice(-3)))
+if (await page.isVisible('text=Slack asks to wait')) fail('the error stays after a good retry')
+
+// From the first workspace, a message of the other one opens there, marked.
 await page.fill('[aria-label="Search messages"]', 'renewed')
 await page.keyboard.press('Enter')
 await page.waitForSelector('.hit >> text=side project cert')
 await page.click('.hit >> text=side project cert')
 await page.waitForSelector('.msg.found >> text=side project cert')
+
+// Chats by name in every workspace, before any message search: "robin" finds a DM in each, and
+// one in the first workspace takes the panel back there.
+await page.keyboard.press('Control+f')
+await page.fill('[aria-label="Search messages"]', 'robin')
+await page.waitForSelector('.found-chat >> text=Robin Kay')
+if (!(await page.isVisible('.found-chat >> text=Robin Vale'))) fail('the DM of the other workspace is not offered')
+await snap('12b-search-chats')
+await page.click('.found-chat >> text=Robin Vale >> nth=0')
+await page.waitForSelector('.head .title >> text=Robin Vale')
 
 console.log('sent:', JSON.stringify(await get('__sent')))
 console.log('errors', JSON.stringify(errors))
