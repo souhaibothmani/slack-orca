@@ -1129,3 +1129,20 @@ test('threads.mine lists the threads you are in, newest reply first, and keeps t
   assert.equal(calls.length, n)
   slackState.replies = null
 })
+
+test('threads.mine: Slack slowing down is said, not kept as "no threads"; recent starts beat old replies', async () => {
+  const { ask } = fakeOrca()
+  await ask('ws.connect', { token: 'xoxp-acme' })
+  // 25 old replies of mine, then my newest message (a thread I started, with replies).
+  slackState.matches = [
+    { channel: { id: 'C2', name: 'web' }, ts: '9000.000001', user: 'U1', text: 'my question' },
+    ...Array.from({ length: 25 }, (_, i) => ({ channel: { id: 'C1', name: 'general' }, ts: `${100 + i}.000001`, user: 'U1', text: 'old reply', permalink: `https://acme.slack.com/archives/C1/p${100 + i}000001?thread_ts=${50 + i}.000001&cid=C1` }))
+  ]
+  slackState.replies = () => ({ ok: false, error: 'ratelimited' })
+  await assert.rejects(ask('threads.mine', { teamId: 'T1' }), (e) => e.code === 'rate_limited')
+  // Not cached: once Slack answers again, the list comes.
+  slackState.replies = (p) => ({ ok: true, messages: [{ ts: p.ts, user: 'U1', text: 'root', thread_ts: p.ts, reply_count: 1, latest_reply: p.ts === '9000.000001' ? '9500.000001' : '200.000001', reply_users: ['U2'] }] })
+  const a = await ask('threads.mine', { teamId: 'T1' })
+  assert.equal(a.threads[0].threadTs, '9000.000001', 'the thread I started today is in, first')
+  slackState.replies = null
+})

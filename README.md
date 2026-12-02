@@ -19,8 +19,9 @@ Slack in Orca's right sidebar, as yourself. Two screens:
    - **Threads** (the speech bubble at the top): every thread you are in, newest reply first, read
      or not, as Slack's own Threads view: where it is, who started it, the repliers and the count;
      threads with new replies are marked. A click opens the thread. Slack's public API has no list
-     of your threads, so the plugin finds them from your newest 50 messages and 30 mentions of you
-     (two searches) and asks each (up to 20) for its last reply; the list is kept a minute.
+     of your threads, so the plugin finds your **recent** ones: from your newest 50 messages and 30
+     mentions of you (two searches), the 20 most recent are asked for their last reply; the list is
+     kept a minute. An old thread with nothing of yours lately is not in it (Slack's own view has it).
    - **Search**: Cmd+F (Ctrl+F), or the magnifier at the top, searches **every connected
      workspace** at once. As you type, **Chats** shows the channels, DMs, group DMs and people whose
      name matches, in all workspaces (a click goes there, switching workspace); under it,

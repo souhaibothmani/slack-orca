@@ -2811,6 +2811,7 @@ function closeSearch() {
     go(from)
     void refreshConv(true)
   } else if (from?.team === S.nav.team && from.screen === 'thread' && S.thread) go(from)
+  else if (from?.team === S.nav.team && from.screen === 'threads') go(from)
   else go({ screen: 'home', team: S.nav.team })
 }
 

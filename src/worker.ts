@@ -1558,9 +1558,20 @@ export default function activate(orca: OrcaWorkerApi): void {
    * (conversations.replies, at most 20). Kept a minute per workspace: opening the list again is free.
    */
   const myThreads = new Map<string, { at: number; answer: { threads: ThreadItem[]; users: SlackUser[] } }>()
+  /** One load per workspace at a time: two panels asking together share it. */
+  const threadsLoading = new Map<string, Promise<{ threads: ThreadItem[]; users: SlackUser[] }>>()
   orca.panels.handle('threads.mine', async ({ teamId, fresh }) => {
     const kept = myThreads.get(teamId)
     if (kept && Date.now() - kept.at < (fresh ? 15_000 : 60_000)) return kept.answer
+    let p = threadsLoading.get(teamId)
+    if (!p) {
+      p = loadMyThreads(teamId).finally(() => threadsLoading.delete(teamId))
+      threadsLoading.set(teamId, p)
+    }
+    return p
+  })
+
+  async function loadMyThreads(teamId: string): Promise<{ threads: ThreadItem[]; users: SlackUser[] }> {
     const key = await token(teamId)
     const selfId = selfOf(teamId, await list())
     if (!selfId) throw fail('not_found', 'Unknown workspace.')
@@ -1578,8 +1589,11 @@ export default function activate(orca: OrcaWorkerApi): void {
       const had = cands.get(k)
       if (!had || (reply && !had.reply)) cands.set(k, { hit: h, root, reply })
     }
-    const asked = [...cands.values()].sort((a, b) => Number(b.reply) - Number(a.reply) || cmpTs(b.hit.ts, a.hit.ts)).slice(0, 20)
+    // The most recent first, replies and thread starts alike: a thread you opened today is not
+    // pushed out by replies of last week.
+    const asked = [...cands.values()].sort((a, b) => cmpTs(b.hit.ts, a.hit.ts)).slice(0, 20)
     const threads: ThreadItem[] = []
+    let slowed: Fail | null = null
     for (const c of asked) {
       try {
         const raw = await slack(key, 'conversations.replies', { channel: c.hit.channel, ts: c.root, limit: 1 })
@@ -1596,16 +1610,28 @@ export default function activate(orca: OrcaWorkerApi): void {
           latestReply: String(root.latest_reply ?? root.ts),
           replyUsers: (Array.isArray(root.reply_users) ? root.reply_users : []).filter(isId).slice(0, 5)
         })
-      } catch {
-        // A thread in a channel left since, or deleted: not listed.
+      } catch (error) {
+        // A channel left since, or a deleted thread: not listed. Slack asking to slow down stops here.
+        const code = (error as Fail).code
+        const slack = (error as Fail).slack
+        if (code === 'rate_limited' || code === 'unavailable' || code === 'not_permitted') {
+          slowed = error as Fail
+          break
+        }
+        if (!['channel_not_found', 'thread_not_found', 'not_in_channel', 'message_not_found'].includes(String(slack))) {
+          slowed = error as Fail
+          break
+        }
       }
     }
+    // A part of the list is not the list: said, not kept (an empty one would read "no threads").
+    if (slowed && !threads.length) throw slowed
     threads.sort((a, b) => cmpTs(b.latestReply, a.latestReply))
     const people = threads.map((t) => ({ user: t.root.user, text: `${t.root.text} ${t.replyUsers.map((u) => `<@${u}>`).join(' ')}${t.kind === 'dm' && /^[UW][A-Z0-9]+$/.test(t.channelName) ? ` <@${t.channelName}>` : ''}` }))
     const answer = { threads, users: await missingUsers(teamId, key, people as unknown as SlackMessage[]) }
-    myThreads.set(teamId, { at: Date.now(), answer })
+    if (!slowed) myThreads.set(teamId, { at: Date.now(), answer })
     return answer
-  })
+  }
 
   /** "Mark as read" on New or Thread: every item shown becomes read (conversations in Slack too). */
   orca.panels.handle('activity.readAll', async ({ teamId, part }) => {
