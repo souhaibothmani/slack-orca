@@ -1363,10 +1363,10 @@ async function flushAvatars() {
     }
 }
 
-function avatar(id, name, small = false) {
+function avatar(id, name, small = false, teamId = S.nav.team) {
   const person = typeof id === 'string' && /^[UW][A-Z0-9]+$/.test(id)
-  const picture = person ? S.avatars.get(`${S.nav.team}:${id}`) : null
-  if (person && !picture && S.nav.team) wantAvatar(S.nav.team, id)
+  const picture = person ? S.avatars.get(`${teamId}:${id}`) : null
+  if (person && !picture && teamId) wantAvatar(teamId, id)
   if (picture) return h('img', { class: `avatar${small ? ' small' : ''}`, src: picture, alt: '', 'aria-hidden': 'true' })
   return h('span', { class: `avatar${small ? ' small' : ''}`, style: `--h:${hue(id)}`, 'aria-hidden': 'true' }, initials(name))
 }
@@ -2599,14 +2599,30 @@ function openSearch() {
   if (!S.workspaces?.length || !S.nav.team || S.nav.screen === 'add' || S.lightbox || S.forward) return
   jumpSeq++
   if (S.nav.screen !== 'search') {
-    if (S.search?.teamId !== S.nav.team) S.search = { teamId: S.nav.team, query: '', asked: '', hits: [], total: 0, page: 0, pages: 0, loading: false, error: null }
+    S.search ??= { query: '', asked: '', inFlight: null, per: new Map(), loading: false, error: null }
     S.search.from = S.nav
     go({ screen: 'search', team: S.nav.team })
+    void loadAllTeams()
   }
   const field = root.querySelector('[data-k="search-q"]')
   field?.focus()
   field?.select()
 }
+
+/** Every workspace's channels and people, for finding chats by name in all of them. */
+async function loadAllTeams() {
+  for (const w of S.workspaces ?? []) {
+    if (S.teams.has(w.teamId)) continue
+    const answer = await request('team.load', { teamId: w.teamId }, { timeoutMs: 90_000 }).catch(() => null)
+    if (answer && !S.teams.has(w.teamId) && S.workspaces?.some((x) => x.teamId === w.teamId)) {
+      S.teams.set(w.teamId, answer)
+      render()
+    }
+  }
+}
+
+const ctxOf = (teamId) => indexTeam(S.teams.get(teamId), S.extra.get(teamId) ?? [])
+const wsName = (teamId) => S.workspaces?.find((w) => w.teamId === teamId)?.name ?? ''
 
 /** Back to the screen Cmd+F was pressed on. */
 function closeSearch() {
@@ -2620,12 +2636,26 @@ function closeSearch() {
   else go({ screen: 'home', team: S.nav.team })
 }
 
+/** Moves to another workspace without leaving the screen's flow (a found chat is there). */
+async function switchTo(teamId) {
+  if (S.nav.team === teamId) return
+  S.conv = null
+  S.thread = null
+  S.query = ''
+  S.nav = { ...S.nav, team: teamId }
+  void loadActivity(teamId)
+  if (!S.teams.has(teamId)) await loadTeam()
+}
+
 function searchLater() {
   clearTimeout(searchTimer)
   // search.messages is Slack's slow tier (about 20 a minute), shared with the activity poll.
   searchTimer = setTimeout(() => void runSearch(), 1000)
 }
 
+const pageLeft = (r) => !!r && !r.error && r.page < Math.min(r.pages, 100)
+
+/** Searches the messages of every workspace at once; each has its own Slack limit. */
 async function runSearch(more = false) {
   clearTimeout(searchTimer)
   const s = S.search
@@ -2633,49 +2663,74 @@ async function runSearch(more = false) {
   const query = s.query.trim()
   if (!query) {
     searchSeq++
-    Object.assign(s, { asked: '', inFlight: null, hits: [], total: 0, page: 0, pages: 0, loading: false, error: null, moreError: null })
+    Object.assign(s, { asked: '', inFlight: null, per: new Map(), loading: false, error: null })
     return render()
   }
-  if (!more && query === s.inFlight) return
-  if (!more && query === s.asked && !s.error) {
-    // Back to the query on screen while another is on its way: that answer must not replace these.
-    if (s.inFlight) {
-      searchSeq++
-      s.loading = false
-      s.inFlight = null
-      render()
-    }
-    return
-  }
+  if (!more && (query === s.inFlight || (query === s.asked && !s.inFlight && !s.error))) return
   if (more && s.loading) return
+  const teams = (S.workspaces ?? []).map((w) => w.teamId).filter((id) => !more || pageLeft(s.per.get(id)))
+  if (!teams.length) return
   const seq = ++searchSeq
   s.loading = true
   s.inFlight = more ? null : query
-  if (more) s.moreError = null
-  else s.error = null
+  s.error = null
   render()
-  try {
-    const answer = await request('search.run', { teamId: s.teamId, query, page: more ? s.page + 1 : 1 })
-    if (seq !== searchSeq || S.search !== s) return
-    addUsers(s.teamId, answer.users)
-    const seen = new Set(more ? s.hits.map((x) => `${x.channel}:${x.ts}`) : [])
-    s.hits = [...(more ? s.hits : []), ...answer.hits.filter((x) => !seen.has(`${x.channel}:${x.ts}`))]
-    Object.assign(s, { asked: query, total: answer.total, page: answer.page, pages: answer.pages, moreError: null })
-  } catch (error) {
-    // A failed "More results" keeps the results already shown.
-    if (seq === searchSeq && S.search === s) s[more ? 'moreError' : 'error'] = error?.message || 'Search failed.'
-  } finally {
-    if (seq === searchSeq && S.search === s) {
-      s.loading = false
-      s.inFlight = null
-      render()
+  const answers = await Promise.all(
+    teams.map(async (teamId) => {
+      const prev = more ? s.per.get(teamId) : null
+      try {
+        return { teamId, answer: await request('search.run', { teamId, query, page: prev ? prev.page + 1 : 1 }) }
+      } catch (error) {
+        return { teamId, error: error?.message || 'Search failed.' }
+      }
+    })
+  )
+  if (seq !== searchSeq || S.search !== s) return
+  const per = more ? s.per : new Map()
+  for (const { teamId, answer, error } of answers) {
+    const prev = per.get(teamId)
+    if (error) {
+      // A failed "More results" keeps what that workspace already gave.
+      per.set(teamId, { hits: prev?.hits ?? [], total: prev?.total ?? 0, page: prev?.page ?? 0, pages: prev?.pages ?? 0, error })
+      continue
     }
+    addUsers(teamId, answer.users)
+    const seen = new Set((prev?.hits ?? []).map((x) => `${x.channel}:${x.ts}`))
+    const fresh = answer.hits.filter((x) => !seen.has(`${x.channel}:${x.ts}`)).map((x) => ({ ...x, team: teamId }))
+    per.set(teamId, { hits: [...(prev?.hits ?? []), ...fresh], total: answer.total, page: answer.page, pages: answer.pages, error: null })
   }
+  if (!more && answers.every((x) => x.error)) s.error = answers[0].error
+  Object.assign(s, { per, asked: query, loading: false, inFlight: null })
+  render()
+}
+
+/** Channels, DMs and people whose name matches, in every workspace: the fast way to a chat. */
+function chatMatches(query) {
+  if (!query.trim()) return []
+  const out = []
+  for (const w of S.workspaces ?? []) {
+    const t = S.teams.get(w.teamId)
+    if (!t) continue
+    const c = ctxOf(w.teamId)
+    const { channels, dms } = sections(c, t.convs, query, S.activity.get(w.teamId)?.recent ?? {})
+    for (const x of [...dms, ...channels]) out.push({ team: w.teamId, kind: 'conv', id: x.conv.id, conv: x.conv, title: x.title, when: x.when })
+    for (const u of people(c, t.convs, query, 4)) out.push({ team: w.teamId, kind: 'user', id: u.id, title: u.label, when: -1 })
+  }
+  return out.sort((a, b) => b.when - a.when).slice(0, 8)
+}
+
+async function openFound(item) {
+  jumpSeq++
+  await switchTo(item.team)
+  if (item.kind === 'conv') await openConv(item.id)
+  else await openDm(item.id)
 }
 
 /** Opens a found message where it is: in its chat, or in its thread for a reply, and marks it. */
 async function jumpTo(hit) {
   const seq = ++jumpSeq
+  await switchTo(hit.team)
+  if (seq !== jumpSeq) return
   // Still where this jump led: a newer jump, Cmd+F or a back click cancels it.
   const here = (screen) => seq === jumpSeq && S.nav.team === hit.team && S.nav.channel === hit.channel && S.nav.screen === screen
   const mark = (ts, list) => {
@@ -2709,21 +2764,41 @@ async function jumpTo(hit) {
 }
 
 function whereOf(hit) {
-  const c = ctx()
-  const conv = convOf(hit.channel)
+  const c = ctxOf(hit.team)
+  const conv = S.teams.get(hit.team)?.convs.find((x) => x.id === hit.channel)
   if (conv) return conv.kind === 'channel' || conv.kind === 'private' ? '#' + conv.name : convTitle(c, conv)
   if (hit.kind === 'dm') return userLabel(c, hit.channelName)
   if (hit.kind === 'group') return groupTitle(c, hit.channelName)
   return '#' + hit.channelName
 }
 
-function searchHit(hit) {
-  const c = ctx()
-  const who = hit.botName ?? userLabel(c, hit.user)
+const many = () => (S.workspaces?.length ?? 0) > 1
+
+function foundRow(item) {
+  const conv = item.conv
+  const mark =
+    item.kind === 'user'
+      ? avatar(item.id, item.title, true, item.team)
+      : conv.kind === 'dm'
+        ? avatar(conv.userId, item.title, true, item.team)
+        : h('span', { class: 'kind' }, icon(conv.kind === 'private' ? 'lock' : conv.kind === 'group' ? 'users' : 'hash'))
+  const sub = [item.kind === 'user' ? 'Person' : conv.kind === 'dm' ? 'Direct message' : conv.kind === 'group' ? 'Group DM' : 'Channel', many() ? wsName(item.team) : ''].filter(Boolean).join(' · ')
   return h(
     'button',
-    { class: 'hit', key: `h-${hit.channel}-${hit.ts}`, onclick: () => jumpTo({ ...hit, team: S.nav.team }) },
-    avatar(hit.user ?? hit.botName, who, true),
+    { class: 'hit found-chat', key: `f-${item.team}-${item.id}`, onclick: () => void openFound(item) },
+    mark,
+    h('span', { class: 'hit-text' }, h('span', { class: 'hit-who' }, item.title), h('span', { class: 'hit-where' }, sub))
+  )
+}
+
+function searchHit(hit) {
+  const c = ctxOf(hit.team)
+  const who = hit.botName ?? userLabel(c, hit.user)
+  const where = hit.threadTs && hit.threadTs !== hit.ts ? `Thread in ${whereOf(hit)}` : whereOf(hit)
+  return h(
+    'button',
+    { class: 'hit', key: `h-${hit.team}-${hit.channel}-${hit.ts}`, onclick: () => jumpTo(hit) },
+    avatar(hit.user ?? hit.botName, who, true, hit.team),
     h(
       'span',
       { class: 'hit-text' },
@@ -2731,7 +2806,7 @@ function searchHit(hit) {
         'span',
         { class: 'hit-meta' },
         h('span', { class: 'hit-who' }, who),
-        h('span', { class: 'hit-where' }, hit.threadTs && hit.threadTs !== hit.ts ? `Thread in ${whereOf(hit)}` : whereOf(hit)),
+        h('span', { class: 'hit-where' }, many() ? `${where} · ${wsName(hit.team)}` : where),
         h('span', { class: 'hit-time' }, `${dayLabel(hit.ts)} ${clock(hit.ts)}`)
       ),
       h('span', { class: 'hit-body' }, preview(hit.text, c, 300) || 'File or attachment')
@@ -2749,10 +2824,12 @@ function searchScreen() {
       keep: true,
       type: 'search',
       value: s.query,
-      placeholder: `Search ${ws()?.name ?? 'Slack'}`,
+      placeholder: many() ? 'Search all workspaces' : `Search ${ws()?.name ?? 'Slack'}`,
       'aria-label': 'Search messages',
       oninput: (e) => {
         s.query = e.target.value
+        // Chats by name show as you type; messages after a pause.
+        render()
         searchLater()
       },
       onkeydown: (e) => {
@@ -2763,17 +2840,22 @@ function searchScreen() {
     })
   ]
   const body = []
+  const chats = chatMatches(s.query)
+  if (chats.length) body.push(h('div', { class: 'hit-section' }, 'Chats'), chats.map(foundRow))
+  const per = [...(s.per?.values() ?? [])]
+  const hits = per.flatMap((r) => r.hits).sort((a, b) => cmpTs(b.ts, a.ts))
+  const total = per.reduce((n, r) => n + (r.total || 0), 0)
   if (s.error) body.push(h('div', { class: 'empty', role: 'status' }, s.error))
-  else if (!s.asked && !s.loading)
-    body.push(h('div', { class: 'empty' }, 'Search the messages of every channel and DM you can see. Slack’s filters work too: from:@name, in:#channel, before:, after:.'))
-  else if (s.loading && !s.hits.length) body.push(h('div', { class: 'skeleton' }), h('div', { class: 'skeleton' }))
-  else if (!s.hits.length) body.push(h('div', { class: 'empty', role: 'status' }, `No messages match “${s.asked}”.`))
+  else if (!s.asked && !s.loading) {
+    if (!chats.length)
+      body.push(h('div', { class: 'empty' }, `Find a channel or a person by name${many() ? ' in every workspace' : ''}, and search messages. Slack’s filters work too: from:@name, in:#channel, before:, after:.`))
+  } else if (s.loading && !hits.length) body.push(h('div', { class: 'hit-section' }, 'Messages'), h('div', { class: 'skeleton' }), h('div', { class: 'skeleton' }))
+  else if (!hits.length) body.push(h('div', { class: 'empty', role: 'status' }, `No messages match “${s.asked}”.`))
   else {
-    body.push(h('div', { class: 'hit-count', role: 'status' }, `${s.total} ${s.total === 1 ? 'result' : 'results'}`))
-    body.push(s.hits.map(searchHit))
-    if (s.moreError) body.push(h('div', { class: 'empty', role: 'status' }, s.moreError))
-    // The worker asks for up to page 100, as far as Slack goes.
-    if (s.page < Math.min(s.pages, 100)) body.push(h('button', { class: 'older', disabled: s.loading, onclick: () => runSearch(true) }, s.loading ? 'Loading…' : 'More results'))
+    body.push(h('div', { class: 'hit-section' }, 'Messages'), h('div', { class: 'hit-count', role: 'status' }, `${total} ${total === 1 ? 'result' : 'results'}`))
+    body.push(hits.map(searchHit))
+    for (const [teamId, r] of s.per) if (r.error) body.push(h('div', { class: 'empty', role: 'status' }, `${many() ? wsName(teamId) + ': ' : ''}${r.error}`))
+    if (per.some(pageLeft)) body.push(h('button', { class: 'older', disabled: s.loading, onclick: () => runSearch(true) }, s.loading ? 'Loading…' : 'More results'))
   }
   return page(head, body, null, 'search-body')
 }

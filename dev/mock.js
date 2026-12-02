@@ -25,7 +25,11 @@ const teams = {
       { id: 'M1', kind: 'group', name: 'mpdm-sam--robin--sofia-1', userId: null }
     ]
   },
-  T2: { teamId: 'T2', selfId: 'U9', loadedAt: 1, users: [u('U9', 'sam', 'Sam')], convs: [{ id: 'C9', kind: 'channel', name: 'side-sales', userId: null }] }
+  T2: {
+    teamId: 'T2', selfId: 'U9', loadedAt: 1,
+    users: [u('U9', 'sam', 'Sam'), u('U8', 'robin.k', 'Robin Kay')],
+    convs: [{ id: 'C9', kind: 'channel', name: 'side-sales', userId: null }, { id: 'D9', kind: 'dm', name: '', userId: 'U8' }]
+  }
 }
 let workspaces = location.hash === '#connect' ? [] : [
   { teamId: 'T1', name: 'Acme Studio', url: 'https://acme.slack.com/', userId: 'U1', userName: 'sam', storedIn: 'keychain' },
@@ -56,6 +60,8 @@ const history = {
   ]
 }
 const threads = { [ts(40)]: [history.C2[5], m(ts(35), 'U2', 'Fine for me'), m(ts(30), 'U1', 'Ok, moved.')] }
+// The other workspace has its own copy of a word, for the search over every workspace.
+history.C9 = [m(ts(12), 'U8', 'The side project cert is renewed.')]
 const item = (channel, count, mention, minsAgo, user, text, threadTs = null) => ({ channel, threadTs, count, mention, latestTs: ts(minsAgo), preview: { user, botName: null, text } })
 const activity = {
   T1: {
@@ -122,15 +128,20 @@ const answers = {
   'thread.read': () => ({ ok: true }),
   'activity.readAll': ({ part }) => ((activity.T1[part] = []), (window.__readAll = (window.__readAll || []).concat([part])), { ok: true }),
   // As search.messages: every message of T1 with the words, newest first; a reply carries its thread.
-  'search.run': ({ query }) => {
-    window.__searches = (window.__searches || []).concat([query])
+  // One workspace each: only that workspace's channels.
+  'search.run': ({ teamId, query }) => {
+    window.__searches = (window.__searches || []).concat([`${teamId}:${query}`])
     const q = query.toLowerCase()
-    const kindOf = (id) => teams.T1.convs.find((c) => c.id === id)?.kind ?? 'channel'
-    const hit = (channel, m, threadTs) => ({ channel, channelName: teams.T1.convs.find((c) => c.id === channel)?.name ?? '', kind: kindOf(channel), ts: m.ts, threadTs, user: m.user ?? null, botName: m.botName ?? null, text: m.text })
+    const t = teams[teamId]
+    const kindOf = (id) => t.convs.find((c) => c.id === id)?.kind ?? 'channel'
+    const hit = (channel, m, threadTs) => ({ channel, channelName: t.convs.find((c) => c.id === channel)?.name ?? '', kind: kindOf(channel), ts: m.ts, threadTs, user: m.user ?? null, botName: m.botName ?? null, text: m.text })
     const hits = []
-    for (const [channel, list] of Object.entries(history)) for (const m of list) if (m.text?.toLowerCase().includes(q)) hits.push(hit(channel, m, null))
-    for (const list of Object.values(threads))
-      for (const m of list.slice(1)) if (m.text?.toLowerCase().includes(q)) hits.push(hit(Object.keys(history).find((c) => history[c].some((x) => x.ts === list[0].ts)) ?? 'C2', m, list[0].ts))
+    const mine = (channel) => t.convs.some((c) => c.id === channel)
+    for (const [channel, list] of Object.entries(history)) if (mine(channel)) for (const m of list) if (m.text?.toLowerCase().includes(q)) hits.push(hit(channel, m, null))
+    for (const list of Object.values(threads)) {
+      const channel = Object.keys(history).find((c) => history[c].some((x) => x.ts === list[0].ts)) ?? 'C2'
+      if (mine(channel)) for (const m of list.slice(1)) if (m.text?.toLowerCase().includes(q)) hits.push(hit(channel, m, list[0].ts))
+    }
     hits.sort((a, b) => Number(b.ts) - Number(a.ts))
     return { hits, total: hits.length, page: 1, pages: 1, users: [] }
   },

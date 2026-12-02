@@ -2286,3 +2286,30 @@ img.ws-logo {
 .msg.found {
   background: color-mix(in srgb, #ecb22e 22%, transparent);
 }
+
+/* Search sections: chats by name first, then messages. */
+.hit-section {
+  padding: 10px 12px 2px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.hit.found-chat {
+  align-items: center;
+}
+
+.hit.found-chat .hit-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.hit.found-chat .kind {
+  width: 22px;
+  display: inline-flex;
+  justify-content: center;
+  color: var(--muted);
+}
