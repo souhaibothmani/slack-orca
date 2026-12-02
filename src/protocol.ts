@@ -54,7 +54,7 @@ declare module 'orca' {
     /** Searches every message the person can see in the workspace (search.messages), newest first. */
     'search.run': { input: { teamId: string; query: string; page?: number }; output: SearchPage }
     /** Threads you are in (you wrote in them, or are named), newest reply first, read or not. */
-    'threads.mine': { input: { teamId: string; fresh?: boolean }; output: { threads: ThreadItem[]; users: SlackUser[] } }
+    'threads.mine': { input: { teamId: string; fresh?: boolean }; output: { threads: ThreadItem[]; users: SlackUser[]; partial?: boolean } }
     /** Every item under New ('convs') or Thread ('threads') becomes read. */
     'activity.readAll': { input: { teamId: string; part: 'convs' | 'threads' }; output: { ok: true } }
     'thread.read': { input: { teamId: string; channel: string; threadTs: string; ts: string }; output: { ok: true } }

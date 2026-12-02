@@ -2513,7 +2513,8 @@ async function openThreads(fresh = false) {
     const answer = await request('threads.mine', { teamId, fresh }, { timeoutMs: 120_000 })
     if (seq !== threadsSeq || S.threadList?.teamId !== teamId) return
     addUsers(teamId, answer.users)
-    S.threadList = { teamId, items: answer.threads, loading: false, error: null }
+    // Slack was busy part-way: the list may miss some threads (not kept by the worker).
+    S.threadList = { teamId, items: answer.threads, loading: false, error: answer.partial ? 'Slack is busy: some threads may be missing. Refresh in a minute.' : null }
   } catch (e) {
     if (seq !== threadsSeq || S.threadList?.teamId !== teamId) return
     S.threadList = { teamId, items: kept?.items ?? null, loading: false, error: e?.message || 'Threads did not load.' }

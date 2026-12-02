@@ -751,6 +751,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     if (!isId(teamId)) throw fail('invalid_params', 'Unknown workspace.')
     bump(teamId)
     myThreads.delete(teamId)
+    threadsLoading.delete(teamId)
     await orca.secrets.delete(tokenKey(teamId)).catch(() => undefined)
     await orca.storage.delete(tokenKey(teamId))
     const workspaces = (await list()).filter((w) => w.teamId !== teamId)
@@ -1557,9 +1558,9 @@ export default function activate(orca: OrcaWorkerApi): void {
    * messages naming you (2 searches) give the threads; each is asked once for its last reply
    * (conversations.replies, at most 20). Kept a minute per workspace: opening the list again is free.
    */
-  const myThreads = new Map<string, { at: number; answer: { threads: ThreadItem[]; users: SlackUser[] } }>()
+  const myThreads = new Map<string, { at: number; answer: { threads: ThreadItem[]; users: SlackUser[]; partial?: boolean } }>()
   /** One load per workspace at a time: two panels asking together share it. */
-  const threadsLoading = new Map<string, Promise<{ threads: ThreadItem[]; users: SlackUser[] }>>()
+  const threadsLoading = new Map<string, Promise<{ threads: ThreadItem[]; users: SlackUser[]; partial?: boolean }>>()
   orca.panels.handle('threads.mine', async ({ teamId, fresh }) => {
     const kept = myThreads.get(teamId)
     if (kept && Date.now() - kept.at < (fresh ? 15_000 : 60_000)) return kept.answer
@@ -1571,7 +1572,9 @@ export default function activate(orca: OrcaWorkerApi): void {
     return p
   })
 
-  async function loadMyThreads(teamId: string): Promise<{ threads: ThreadItem[]; users: SlackUser[] }> {
+  async function loadMyThreads(teamId: string): Promise<{ threads: ThreadItem[]; users: SlackUser[]; partial?: boolean }> {
+    // A disconnect meanwhile: this answer is not kept for a workspace connected again later.
+    const gen = generation.get(teamId) ?? 0
     const key = await token(teamId)
     const selfId = selfOf(teamId, await list())
     if (!selfId) throw fail('not_found', 'Unknown workspace.')
@@ -1613,12 +1616,12 @@ export default function activate(orca: OrcaWorkerApi): void {
       } catch (error) {
         // A channel left since, or a deleted thread: not listed. Slack asking to slow down stops here.
         const code = (error as Fail).code
-        const slack = (error as Fail).slack
+        const slackError = (error as Fail).slack
         if (code === 'rate_limited' || code === 'unavailable' || code === 'not_permitted') {
           slowed = error as Fail
           break
         }
-        if (!['channel_not_found', 'thread_not_found', 'not_in_channel', 'message_not_found'].includes(String(slack))) {
+        if (!['channel_not_found', 'thread_not_found', 'not_in_channel', 'message_not_found'].includes(String(slackError))) {
           slowed = error as Fail
           break
         }
@@ -1628,8 +1631,8 @@ export default function activate(orca: OrcaWorkerApi): void {
     if (slowed && !threads.length) throw slowed
     threads.sort((a, b) => cmpTs(b.latestReply, a.latestReply))
     const people = threads.map((t) => ({ user: t.root.user, text: `${t.root.text} ${t.replyUsers.map((u) => `<@${u}>`).join(' ')}${t.kind === 'dm' && /^[UW][A-Z0-9]+$/.test(t.channelName) ? ` <@${t.channelName}>` : ''}` }))
-    const answer = { threads, users: await missingUsers(teamId, key, people as unknown as SlackMessage[]) }
-    if (!slowed) myThreads.set(teamId, { at: Date.now(), answer })
+    const answer = { threads, users: await missingUsers(teamId, key, people as unknown as SlackMessage[]), ...(slowed ? { partial: true } : {}) }
+    if (!slowed && (generation.get(teamId) ?? 0) === gen) myThreads.set(teamId, { at: Date.now(), answer })
     return answer
   }
 
