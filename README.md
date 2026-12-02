@@ -146,3 +146,5 @@ CHROME=/path/to/chrome-headless-shell node dev/check.mjs out/   # the real panel
 ```
 
 With a newer Orca CLI: `orca plugin validate .`, `orca plugin dev load .`, `orca plugin dev watch .`.
+
+The panel icon is the Slack glyph from [Lucide](https://lucide.dev) 0.469 (ISC licence), drawn as one path.
