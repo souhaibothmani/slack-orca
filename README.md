@@ -59,7 +59,7 @@ connected workspace, and compares them with two read marks: the plugin's own (se
 chat, and on the first look after install, so old messages do not flood in; that first look
 keeps what Slack itself calls unread, and thread replies of the last day in your threads) and Slack's
 (`last_read`, which Slack gives for DMs). A new DM or mention also shows a desktop notification,
-except for the chat open in a visible panel.
+except for the chat open in a visible panel (see **Notifications**).
 
 Limits of this way:
 - Up to about 20–30 s late, and only messages of the last two days.
@@ -71,9 +71,36 @@ Limits of this way:
   until you open it here or write in it (your own message counts as read, as in Slack).
 - Search returns one message when several are close together, so a count can be lower than Slack's.
 - Your search settings in Slack (excluded channels) also apply here.
-- It runs while Orca's plugin worker runs.
+- It runs while Orca's plugin worker runs: always while the plugin is enabled (see **Notifications**).
 
 An open chat also asks for its newest messages every 6 s while the panel is visible.
+
+## Notifications
+
+A new DM, group DM or mention of you shows a desktop notification (not for the chat open in a
+visible panel). It shows who wrote, where (`#channel · Workspace`, `Direct message · Workspace`,
+`Group DM · Workspace`, with ` · thread` for a thread reply) and the text, with names for mentions.
+
+On a Mac, install `alerter` once (version 26 or later; `brew upgrade alerter` if older) for native
+notifications with the plugin's icon:
+
+```sh
+brew install vjeantet/tap/alerter
+```
+
+The first one makes macOS ask to allow notifications from alerter: allow them. A click on a
+notification brings Orca to the front, on the right workspace and chat, scrolled to the message;
+a reply opens its thread. New messages of one chat replace the chat's earlier notification.
+
+Without alerter (or off a Mac), Orca's own notification is shown (title and text only, and Orca
+tells the plugin nothing about a click). The panel then opens that chat if you come back to it
+within a minute.
+
+The status bar shows `# N`: the unread DMs, group DMs and mentions of every connected workspace
+(the red badges of the panel), hidden when there are none. Because the plugin has a status bar
+item, Orca keeps its worker running while the plugin is enabled, so new messages are found and
+notified also with the panel closed (without it, Orca stops an idle worker after a few minutes).
+A click on the item does nothing: Orca gives a plugin no way to open its panel from there.
 
 ## Update (keeps your workspaces)
 
@@ -130,6 +157,8 @@ Reinstall, then paste the token again with **Add workspace** (the workspace keep
 - `src/worker.ts`: the only part that calls Slack. It runs on the machine where the Orca app runs
   (your desktop), not on an SSH host. The token goes only to `slack.com/api` and `files.slack.com`.
 - `src/protocol.ts`: the request and event types both sides share.
+- `src/notify.ts`: native notifications that open the chat on a click (shared by the Orca plugins;
+  copied as it is). `assets/notify.png` is their icon.
 
 Images: the worker fetches the thumbnail with the token and hands the panel a `data:` URL. Voice
 clips: the worker downloads the file with the token (up to 30 MB) and hands it over in pieces; the
@@ -140,7 +169,7 @@ and `files.completeUploadExternal`.
 ## Not in this version
 
 - Exact unread counts for channels as Slack shows them: Slack has no public call for all of them.
-- Notifications while Orca's plugin worker is stopped.
+- Notifications while the plugin is disabled or Orca is closed.
 
 ## Develop
 
