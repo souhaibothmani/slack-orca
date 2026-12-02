@@ -121,6 +121,19 @@ const answers = {
   },
   'thread.read': () => ({ ok: true }),
   'activity.readAll': ({ part }) => ((activity.T1[part] = []), (window.__readAll = (window.__readAll || []).concat([part])), { ok: true }),
+  // As search.messages: every message of T1 with the words, newest first; a reply carries its thread.
+  'search.run': ({ query }) => {
+    window.__searches = (window.__searches || []).concat([query])
+    const q = query.toLowerCase()
+    const kindOf = (id) => teams.T1.convs.find((c) => c.id === id)?.kind ?? 'channel'
+    const hit = (channel, m, threadTs) => ({ channel, channelName: teams.T1.convs.find((c) => c.id === channel)?.name ?? '', kind: kindOf(channel), ts: m.ts, threadTs, user: m.user ?? null, botName: m.botName ?? null, text: m.text })
+    const hits = []
+    for (const [channel, list] of Object.entries(history)) for (const m of list) if (m.text?.toLowerCase().includes(q)) hits.push(hit(channel, m, null))
+    for (const list of Object.values(threads))
+      for (const m of list.slice(1)) if (m.text?.toLowerCase().includes(q)) hits.push(hit(Object.keys(history).find((c) => history[c].some((x) => x.ts === list[0].ts)) ?? 'C2', m, list[0].ts))
+    hits.sort((a, b) => Number(b.ts) - Number(a.ts))
+    return { hits, total: hits.length, page: 1, pages: 1, users: [] }
+  },
   // As the worker: a muted channel leaves New unless it mentions you.
   'conv.mute': (p) => {
     const a = activity[p.teamId]

@@ -537,6 +537,50 @@ const left = await page.locator('.activity .activity-title').allTextContents()
 if (left.some((t) => t.startsWith('#web-dev'))) fail('read conversation still under New: ' + JSON.stringify(left))
 await snap('11-home-after')
 
+// Cmd+F (Ctrl+F): search the whole workspace; a result opens its chat at the message, marked.
+await page.keyboard.press('Control+f')
+await page.waitForSelector('[aria-label="Search messages"]')
+if ((await focused()) !== 'Search messages') fail('Ctrl+F did not focus the search field')
+await page.keyboard.type('cert')
+await page.waitForSelector('.hit')
+if ((await get('__searches')).length !== 1) fail('typing searched more than once: ' + JSON.stringify(await get('__searches')))
+await snap('12-search')
+await page.click('.hit >> text=cert again')
+await page.waitForSelector('.msg.found >> text=cert again')
+const inView = await page.evaluate(() => {
+  const m = document.querySelector('.msg.found').getBoundingClientRect()
+  const b = document.querySelector('[data-k="body"]').getBoundingClientRect()
+  return m.top >= b.top && m.bottom <= b.bottom
+})
+if (!inView) fail('the found message is not scrolled into view')
+await snap('12a-search-jump')
+await page.waitForSelector('.msg.found', { state: 'detached', timeout: 5000 }).catch(() => fail('the mark on the found message stays'))
+// A reply opens its thread, the reply marked; the last query is still there.
+await page.keyboard.press('Control+f')
+await page.waitForSelector('.hit')
+if ((await page.inputValue('[aria-label="Search messages"]')) !== 'cert') fail('the search lost its query')
+await page.fill('[aria-label="Search messages"]', 'fine for me')
+await page.keyboard.press('Enter')
+await page.waitForSelector('.hit >> text=Thread in #web-dev')
+await page.click('.hit >> text=Fine for me')
+await page.waitForSelector('.msg.found >> text=Fine for me')
+if (!(await page.isVisible('.head >> text=Thread'))) fail('a found reply did not open its thread')
+// The pointer resting on the panel while Orca has the keyboard: the panel takes it, never the message box.
+await page.locator(compose).click()
+await page.evaluate(() => {
+  document.hasFocus = () => false
+  document.documentElement.dispatchEvent(new PointerEvent('pointerenter'))
+})
+await page.waitForTimeout(450)
+const hovered = await page.evaluate(() => ({ id: document.activeElement?.id, label: document.activeElement?.getAttribute('aria-label') }))
+await page.evaluate(() => delete document.hasFocus)
+if (hovered.label === 'Message' || hovered.id !== 'root') fail('hover gave the keyboard to ' + JSON.stringify(hovered))
+
+// Esc on the search screen goes back to where it was opened.
+await page.keyboard.press('Control+f')
+await page.keyboard.press('Escape')
+await page.waitForSelector('.head >> text=Thread')
+
 console.log('sent:', JSON.stringify(await get('__sent')))
 console.log('errors', JSON.stringify(errors))
 if (errors.length) process.exitCode = 1

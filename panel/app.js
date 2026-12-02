@@ -29,6 +29,7 @@ import {
   startsGroup,
   suggest,
   toggleReaction,
+  groupTitle,
   userLabel
 } from './logic.js'
 import { appendQuote, buildRich, caretText, caretToEnd, insertChip, insertLink, insertPlain, leaveQuote, serializeRich, toggleCode, toggleQuote, wholeWords } from './rich.js'
@@ -219,7 +220,11 @@ const S = {
   /** The members screen: { key, ids, more, loaded }; the full-screen image: { full, thumb, name, url }. */
   members: null,
   memberQuery: '',
-  lightbox: null
+  lightbox: null,
+  /** The search screen (Cmd+F): { teamId, query, asked, hits, total, page, pages, loading, error, from }. */
+  search: null,
+  /** A message opened from search, marked for a few seconds: { ts, until }. */
+  highlight: null
 }
 
 const FAV_KEY = 'favorites'
@@ -350,6 +355,8 @@ function go(nav) {
     wantedAudio = null
     audioEl.pause()
   }
+  // A scroll to a found message belongs to the screen it was asked on.
+  if (S.scroll?.to && (nav.channel !== S.nav.channel || nav.screen !== S.nav.screen)) S.scroll = null
   S.nav = nav
   queueMicrotask(sendFocus)
   S.menu = false
@@ -1821,7 +1828,7 @@ function message(m, prev, { inThread = false } = {}) {
     m.user ? h('button', { class: cls, title: 'Profile', onclick: (e) => showProfile(e, m) }, child) : h('span', { class: cls }, child)
   return h(
     'div',
-    { class: `msg${head ? ' first' : ''}${m.pending ? ' pending' : ''}${editing ? ' is-editing' : ''}${S.emojiFor === m.ts || S.profile === m.ts ? ' is-open' : ''}`, key: `m-${m.ts}` },
+    { class: `msg${head ? ' first' : ''}${S.highlight?.ts === m.ts && Date.now() < S.highlight.until ? ' found' : ''}${m.pending ? ' pending' : ''}${editing ? ' is-editing' : ''}${S.emojiFor === m.ts || S.profile === m.ts ? ' is-open' : ''}`, key: `m-${m.ts}` },
     h('div', { class: 'gutter' }, head ? person(avatar(m.user ?? m.botName, authorOf(m)), 'avatar-btn') : h('span', { class: 'hover-time' }, clock(m.ts))),
     h(
       'div',
@@ -2432,6 +2439,7 @@ function homeScreen() {
       icon('chevron')
     ),
     h('div', { class: 'spacer' }),
+    iconButton('search', `Search messages (${MOD}+F)`, openSearch),
     iconButton('compose', 'New message', () => root.querySelector('[data-k="filter"]')?.focus()),
     iconButton('refresh', 'Refresh', () => (loadTeam(true), loadActivity(S.nav.team)), { disabled: busy(), spin: busy() }),
     wsMenu()
@@ -2580,6 +2588,196 @@ function membersScreen() {
   return page(head, body)
 }
 
+// ---------- search (Cmd+F) ----------
+
+const MOD = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent) ? 'Cmd' : 'Ctrl'
+let searchTimer = null
+let searchSeq = 0
+let jumpSeq = 0
+
+function openSearch() {
+  if (!S.workspaces?.length || !S.nav.team || S.nav.screen === 'add' || S.lightbox || S.forward) return
+  jumpSeq++
+  if (S.nav.screen !== 'search') {
+    if (S.search?.teamId !== S.nav.team) S.search = { teamId: S.nav.team, query: '', asked: '', hits: [], total: 0, page: 0, pages: 0, loading: false, error: null }
+    S.search.from = S.nav
+    go({ screen: 'search', team: S.nav.team })
+  }
+  const field = root.querySelector('[data-k="search-q"]')
+  field?.focus()
+  field?.select()
+}
+
+/** Back to the screen Cmd+F was pressed on. */
+function closeSearch() {
+  clearTimeout(searchTimer)
+  const from = S.search?.from
+  if (from?.team === S.nav.team && from.screen === 'conv' && S.conv?.channel === from.channel) {
+    S.scroll = 'bottom'
+    go(from)
+    void refreshConv(true)
+  } else if (from?.team === S.nav.team && from.screen === 'thread' && S.thread) go(from)
+  else go({ screen: 'home', team: S.nav.team })
+}
+
+function searchLater() {
+  clearTimeout(searchTimer)
+  // search.messages is Slack's slow tier (about 20 a minute), shared with the activity poll.
+  searchTimer = setTimeout(() => void runSearch(), 1000)
+}
+
+async function runSearch(more = false) {
+  clearTimeout(searchTimer)
+  const s = S.search
+  if (!s) return
+  const query = s.query.trim()
+  if (!query) {
+    searchSeq++
+    Object.assign(s, { asked: '', inFlight: null, hits: [], total: 0, page: 0, pages: 0, loading: false, error: null, moreError: null })
+    return render()
+  }
+  if (!more && query === s.inFlight) return
+  if (!more && query === s.asked && !s.error) {
+    // Back to the query on screen while another is on its way: that answer must not replace these.
+    if (s.inFlight) {
+      searchSeq++
+      s.loading = false
+      s.inFlight = null
+      render()
+    }
+    return
+  }
+  if (more && s.loading) return
+  const seq = ++searchSeq
+  s.loading = true
+  s.inFlight = more ? null : query
+  if (more) s.moreError = null
+  else s.error = null
+  render()
+  try {
+    const answer = await request('search.run', { teamId: s.teamId, query, page: more ? s.page + 1 : 1 })
+    if (seq !== searchSeq || S.search !== s) return
+    addUsers(s.teamId, answer.users)
+    const seen = new Set(more ? s.hits.map((x) => `${x.channel}:${x.ts}`) : [])
+    s.hits = [...(more ? s.hits : []), ...answer.hits.filter((x) => !seen.has(`${x.channel}:${x.ts}`))]
+    Object.assign(s, { asked: query, total: answer.total, page: answer.page, pages: answer.pages, moreError: null })
+  } catch (error) {
+    // A failed "More results" keeps the results already shown.
+    if (seq === searchSeq && S.search === s) s[more ? 'moreError' : 'error'] = error?.message || 'Search failed.'
+  } finally {
+    if (seq === searchSeq && S.search === s) {
+      s.loading = false
+      s.inFlight = null
+      render()
+    }
+  }
+}
+
+/** Opens a found message where it is: in its chat, or in its thread for a reply, and marks it. */
+async function jumpTo(hit) {
+  const seq = ++jumpSeq
+  // Still where this jump led: a newer jump, Cmd+F or a back click cancels it.
+  const here = (screen) => seq === jumpSeq && S.nav.team === hit.team && S.nav.channel === hit.channel && S.nav.screen === screen
+  const mark = (ts, list) => {
+    if (!list.some((m) => m.ts === ts)) {
+      S.error = 'That message is not loaded here: open it in Slack.'
+      return render()
+    }
+    S.highlight = { ts, until: Date.now() + 3000 }
+    S.scroll = { to: ts }
+    render()
+    setTimeout(() => S.highlight?.ts === ts && Date.now() >= S.highlight.until && ((S.highlight = null), render()), 3100)
+  }
+  await openConv(hit.channel)
+  if (!here('conv') || S.conv?.channel !== hit.channel) return
+  if (hit.threadTs && hit.threadTs !== hit.ts) {
+    await openThread(hit.threadTs)
+    if (here('thread') && S.thread?.ts === hit.threadTs && S.thread.loaded) mark(hit.ts, S.thread.messages)
+    return
+  }
+  // Older pages until the message is in, as Slack scrolls back to it; far back, it opens alone.
+  for (let i = 0; i < 20 && !S.conv.messages.some((m) => m.ts === hit.ts) && S.conv.hasMore; i++) {
+    const before = S.conv.messages.length
+    await loadOlder()
+    if (!here('conv') || S.conv?.channel !== hit.channel || S.conv.messages.length === before) return
+  }
+  if (S.conv.messages.some((m) => m.ts === hit.ts)) mark(hit.ts, S.conv.messages)
+  else {
+    await openThread(hit.ts)
+    if (here('thread') && S.thread?.ts === hit.ts && S.thread.loaded) mark(hit.ts, S.thread.messages)
+  }
+}
+
+function whereOf(hit) {
+  const c = ctx()
+  const conv = convOf(hit.channel)
+  if (conv) return conv.kind === 'channel' || conv.kind === 'private' ? '#' + conv.name : convTitle(c, conv)
+  if (hit.kind === 'dm') return userLabel(c, hit.channelName)
+  if (hit.kind === 'group') return groupTitle(c, hit.channelName)
+  return '#' + hit.channelName
+}
+
+function searchHit(hit) {
+  const c = ctx()
+  const who = hit.botName ?? userLabel(c, hit.user)
+  return h(
+    'button',
+    { class: 'hit', key: `h-${hit.channel}-${hit.ts}`, onclick: () => jumpTo({ ...hit, team: S.nav.team }) },
+    avatar(hit.user ?? hit.botName, who, true),
+    h(
+      'span',
+      { class: 'hit-text' },
+      h(
+        'span',
+        { class: 'hit-meta' },
+        h('span', { class: 'hit-who' }, who),
+        h('span', { class: 'hit-where' }, hit.threadTs && hit.threadTs !== hit.ts ? `Thread in ${whereOf(hit)}` : whereOf(hit)),
+        h('span', { class: 'hit-time' }, `${dayLabel(hit.ts)} ${clock(hit.ts)}`)
+      ),
+      h('span', { class: 'hit-body' }, preview(hit.text, c, 300) || 'File or attachment')
+    )
+  )
+}
+
+function searchScreen() {
+  const s = S.search
+  const head = [
+    h('button', { class: 'back', 'aria-label': 'Close search', onclick: closeSearch }, icon('back')),
+    h('input', {
+      class: 'field small search-q',
+      key: 'search-q',
+      keep: true,
+      type: 'search',
+      value: s.query,
+      placeholder: `Search ${ws()?.name ?? 'Slack'}`,
+      'aria-label': 'Search messages',
+      oninput: (e) => {
+        s.query = e.target.value
+        searchLater()
+      },
+      onkeydown: (e) => {
+        if (e.key === 'Enter') void runSearch()
+        else if (e.key === 'Escape') (e.preventDefault(), closeSearch())
+        else if (e.key === 'ArrowDown') (e.preventDefault(), root.querySelector('.hit')?.focus())
+      }
+    })
+  ]
+  const body = []
+  if (s.error) body.push(h('div', { class: 'empty', role: 'status' }, s.error))
+  else if (!s.asked && !s.loading)
+    body.push(h('div', { class: 'empty' }, 'Search the messages of every channel and DM you can see. Slack’s filters work too: from:@name, in:#channel, before:, after:.'))
+  else if (s.loading && !s.hits.length) body.push(h('div', { class: 'skeleton' }), h('div', { class: 'skeleton' }))
+  else if (!s.hits.length) body.push(h('div', { class: 'empty', role: 'status' }, `No messages match “${s.asked}”.`))
+  else {
+    body.push(h('div', { class: 'hit-count', role: 'status' }, `${s.total} ${s.total === 1 ? 'result' : 'results'}`))
+    body.push(s.hits.map(searchHit))
+    if (s.moreError) body.push(h('div', { class: 'empty', role: 'status' }, s.moreError))
+    // The worker asks for up to page 100, as far as Slack goes.
+    if (s.page < Math.min(s.pages, 100)) body.push(h('button', { class: 'older', disabled: s.loading, onclick: () => runSearch(true) }, s.loading ? 'Loading…' : 'More results'))
+  }
+  return page(head, body, null, 'search-body')
+}
+
 function convScreen() {
   const c = convOf(S.nav.channel)
   const title = c ? convTitle(ctx(), c) : 'Conversation'
@@ -2644,6 +2842,8 @@ function threadScreen() {
 // ---------- render, keeping focus and scroll ----------
 
 const root = document.getElementById('root')
+// Focusable, so the panel can take the keyboard without putting it in a field (see the hover below).
+root.tabIndex = -1
 
 function autoGrow(el) {
   el.style.height = 'auto'
@@ -2656,6 +2856,7 @@ function screen() {
   if (S.nav.screen === 'conv' && S.nav.channel) return convScreen()
   if (S.nav.screen === 'thread' && S.thread) return threadScreen()
   if (S.nav.screen === 'members' && S.nav.channel) return membersScreen()
+  if (S.nav.screen === 'search' && S.search) return searchScreen()
   return homeScreen()
 }
 
@@ -2697,7 +2898,16 @@ function render() {
   const body = root.querySelector('[data-k="body"]')
   if (body) {
     const chat = S.nav.screen === 'conv' || S.nav.screen === 'thread'
-    if (S.scroll === 'older' && same) body.scrollTop = body.scrollHeight - body.clientHeight - fromBottom
+    const target = S.scroll?.to ? body.querySelector(`[data-k="m-${CSS.escape(S.scroll.to)}"]`) : null
+    if (target) {
+      target.scrollIntoView({ block: 'center' })
+      S.scroll = null
+    } else if (S.scroll?.to) {
+      // Not on screen: only while the list is still coming; once it is in, the ask is dropped.
+      const loaded = S.nav.screen === 'thread' ? S.thread?.loaded : S.conv?.loaded
+      if (loaded) S.scroll = null
+      if (same) body.scrollTop = scroll
+    } else if (S.scroll === 'older' && same) body.scrollTop = body.scrollHeight - body.clientHeight - fromBottom
     else if (chat && (S.scroll === 'bottom' || !same || fromBottom < 40)) body.scrollTop = body.scrollHeight
     else if (same) body.scrollTop = scroll
     // Keep asking for the bottom until the messages are in.
@@ -2802,9 +3012,42 @@ document.addEventListener('scroll', hideTip, true)
 
 // Esc closes the full-screen image.
 document.addEventListener('keydown', (e) => {
+  // Cmd+F (Ctrl+F): search the workspace, from any screen; again on the search screen selects the query.
+  // On a Mac only Cmd: Ctrl+F there moves the caret one character, as in every text field.
+  const mod = MOD === 'Cmd' ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey
+  if (mod && !e.altKey && !e.shiftKey && (e.key.toLowerCase() === 'f' || e.code === 'KeyF')) {
+    e.preventDefault()
+    return openSearch()
+  }
+  if (S.nav.screen === 'search' && (e.key === 'ArrowDown' || e.key === 'ArrowUp') && e.target.classList?.contains('hit')) {
+    e.preventDefault()
+    const all = [...root.querySelectorAll('.hit')]
+    const next = all[all.indexOf(e.target) + (e.key === 'ArrowDown' ? 1 : -1)]
+    if (next) next.focus()
+    else if (e.key === 'ArrowUp') root.querySelector('[data-k="search-q"]')?.focus()
+    return
+  }
+  if (S.nav.screen === 'search' && e.key === 'Escape' && !S.lightbox && !S.forward && e.target?.dataset?.k !== 'search-q') return closeSearch()
   if (e.key === 'Escape' && S.lightbox) closeLightbox()
   else if (e.key === 'Escape' && S.forward) closeForward()
 })
+
+// The panel takes the keyboard when the pointer rests on it, so Cmd+F works without a click first.
+// Only when Orca has the keyboard elsewhere: inside the panel, the focus stays where it is.
+let hoverTimer = null
+document.documentElement.addEventListener('pointerenter', () => {
+  clearTimeout(hoverTimer)
+  hoverTimer = setTimeout(() => {
+    if (document.hasFocus()) return
+    window.focus()
+    // window.focus() gives the keyboard back to the last focused element: never a message box, or
+    // keys typed in Orca's terminal while the pointer sits here would land in it (and Enter sends).
+    const a = document.activeElement
+    if (a && a !== root && (a.isContentEditable || a.tagName === 'INPUT' || a.tagName === 'TEXTAREA' || a.tagName === 'SELECT')) a.blur()
+    if (document.activeElement === document.body || document.activeElement === null) root.focus({ preventScroll: true })
+  }, 300)
+})
+document.documentElement.addEventListener('pointerleave', () => clearTimeout(hoverTimer))
 
 // A click anywhere else closes the workspace menu, the profile card and the emoji picker.
 document.addEventListener('click', () => {

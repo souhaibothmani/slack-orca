@@ -51,6 +51,8 @@ declare module 'orca' {
     'conv.focus': { input: { teamId: string; channel: string | null }; output: { ok: true } }
     /** Mutes or unmutes a channel in the plugin (Slack's own mute is not in its public API). */
     'conv.mute': { input: { teamId: string; channel: string; muted: boolean }; output: { muted: string[] } }
+    /** Searches every message the person can see in the workspace (search.messages), newest first. */
+    'search.run': { input: { teamId: string; query: string; page?: number }; output: SearchPage }
     /** Every item under New ('convs') or Thread ('threads') becomes read. */
     'activity.readAll': { input: { teamId: string; part: 'convs' | 'threads' }; output: { ok: true } }
     'thread.read': { input: { teamId: string; channel: string; threadTs: string; ts: string }; output: { ok: true } }
@@ -217,6 +219,28 @@ export type SlackMessage = {
   reactions: SlackReaction[]
   /** Link previews (YouTube, articles), at most 4. */
   previews?: SlackPreview[]
+}
+
+/** One message found by search. */
+export type SearchHit = {
+  channel: string
+  /** The channel's name as search gives it (a DM's is the other person's id): for chats not in the team list. */
+  channelName: string
+  kind: 'channel' | 'private' | 'dm' | 'group'
+  ts: string
+  /** A reply's thread; null for a message in the channel. */
+  threadTs: string | null
+  user: string | null
+  botName: string | null
+  text: string
+}
+
+export type SearchPage = {
+  hits: SearchHit[]
+  total: number
+  page: number
+  pages: number
+  users: SlackUser[]
 }
 
 export type HistoryPage = {

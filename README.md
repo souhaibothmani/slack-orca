@@ -16,6 +16,12 @@ Slack in Orca's right sidebar, as yourself. Two screens:
      so a channel muted in Slack is not muted here (and the other way round).
    - **Mark as read** on New and Thread clears them (New also in Slack).
    - **Search channels and people** finds conversations, and people you have no DM with yet (**People**).
+   - **Search messages**: Cmd+F (Ctrl+F), or the magnifier at the top, searches the messages of
+     every channel and DM you can see in the workspace (Slack's search, newest first; `from:@name`,
+     `in:#channel`, `before:`, `after:` work). A result opens its chat at that message, marked for a
+     few seconds; a reply opens its thread. Esc goes back. The panel takes the keyboard when the
+     pointer rests on it for a moment, so Cmd+F works without a click first (keys typed elsewhere
+     while the pointer sits on the panel go to the panel).
 2. **Chat**: the messages, newest at the bottom, grouped by author like Slack. Mentions, links,
    code, quotes, files, image thumbnails, reactions and "N replies". Opening a chat marks it read
    here and in Slack. Click a name or an avatar for the profile card and **Message**. Hover a

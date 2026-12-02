@@ -1,7 +1,7 @@
 // The plugin's own worker: the only part that talks to Slack (panel frames have no network).
 // Orca starts it on the panel's first plugin.request and transpiles this file when it loads.
 import type { OrcaWorkerApi } from 'orca/worker'
-import type { Activity, ActivityItem, Conv, HistoryPage, SlackFile, SlackMessage, SlackPreview, SlackUser, TeamData, Totals, Workspace } from './protocol'
+import type { Activity, ActivityItem, Conv, HistoryPage, SearchHit, SlackFile, SlackMessage, SlackPreview, SlackUser, TeamData, Totals, Workspace } from './protocol'
 
 const API = 'https://slack.com/api/'
 const LIST_KEY = 'workspaces'
@@ -259,6 +259,18 @@ export function toHit(match: Raw): Hit | null {
     text: String(match.text ?? ''),
     kind
   }
+}
+
+/** A search.messages match for the search screen; null when it is not a message (no channel or ts). */
+export function toSearchHit(match: Raw): SearchHit | null {
+  const hit = toHit(match)
+  if (!hit) return null
+  const c = match.channel ?? {}
+  const kind = hit.kind ?? (c.is_private || c.is_group ? 'private' : 'channel')
+  const fileNames = Array.isArray(match.files) ? match.files.map((f: Raw) => String(f?.name ?? f?.title ?? '')).filter(Boolean) : []
+  // A file shared with no words: its names stand for the text. Long texts are cut: 20 hits fit one answer.
+  const text = (hit.text || fileNames.join(', ')).slice(0, 4000)
+  return { channel: hit.channel, channelName: String(c.name ?? '').slice(0, 200), kind, ts: hit.ts, threadTs: hit.threadTs, user: hit.user, botName: hit.botName, text }
 }
 
 export type ActivityState = {
@@ -1430,6 +1442,21 @@ export default function activate(orca: OrcaWorkerApi): void {
     const next = await write
     await publish(teamId, activities.get(teamId)?.error ?? null)
     return { muted: next }
+  })
+
+  orca.panels.handle('search.run', async ({ teamId, query, page }) => {
+    const q = typeof query === 'string' ? query.trim() : ''
+    if (!q || q.length > 500) throw fail('invalid_params', 'Type what to search for (up to 500 characters).')
+    const at = page ?? 1
+    if (!Number.isInteger(at) || at < 1 || at > 100) throw fail('invalid_params', 'Bad result page.')
+    const key = await token(teamId)
+    const raw = await slack(key, 'search.messages', { query: q, sort: 'timestamp', sort_dir: 'desc', count: 20, page: at, highlight: false })
+    const hits = ((raw.messages?.matches as Raw[]) ?? []).map(toSearchHit).filter((x): x is SearchHit => x !== null)
+    const paging = raw.messages?.paging ?? {}
+    // A DM's channel name is the other person's id: they are asked for too (someone from another org).
+    const people = hits.map((x) => ({ user: x.user, text: x.kind === 'dm' && /^[UW][A-Z0-9]+$/.test(x.channelName) ? `${x.text} <@${x.channelName}>` : x.text }))
+    const users = await missingUsers(teamId, key, people as unknown as SlackMessage[])
+    return { hits, total: Number(raw.messages?.total ?? hits.length) || 0, page: Number(paging.page ?? at) || at, pages: Number(paging.pages ?? 1) || 1, users }
   })
 
   /** "Mark as read" on New or Thread: every item shown becomes read (conversations in Slack too). */

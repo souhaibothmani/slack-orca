@@ -2206,3 +2206,83 @@ img.ws-logo {
   color: var(--muted);
   opacity: 0.8;
 }
+
+/* ---------- search ---------- */
+
+#root:focus {
+  outline: 0;
+}
+
+.head .search-q {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+}
+
+.hit-count {
+  padding: 8px 12px 4px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.hit {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  width: 100%;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+}
+
+.hit:hover,
+.hit:focus-visible {
+  background: var(--hover);
+}
+
+.hit-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.hit-meta {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  overflow: hidden;
+  white-space: nowrap;
+  font-size: 13px;
+}
+
+.hit-who {
+  font-weight: 700;
+}
+
+.hit-where {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--muted);
+}
+
+.hit-time {
+  margin-left: auto;
+  padding-left: 6px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.hit-body {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+}
+
+.msg.found {
+  background: color-mix(in srgb, #ecb22e 22%, transparent);
+}

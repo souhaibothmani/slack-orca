@@ -667,6 +667,37 @@ test('Mute: a muted channel leaves New and the badges, is kept in storage, and c
   await assert.rejects(ask('conv.mute', { teamId: 'T9', channel: 'C1', muted: true }), (e) => e.code === 'invalid_params')
 })
 
+test('search.run finds messages in the whole workspace, newest first, with the people in them', async () => {
+  const { ask } = fakeOrca()
+  await ask('ws.connect', { token: 'xoxp-acme' })
+  slackState.matches = [
+    { channel: { id: 'C7', name: 'design' }, ts: '900.000001', user: 'U8', text: 'budget is <@U2>' },
+    { channel: { id: 'G1', name: 'web', is_private: true }, ts: '800.000001', user: 'U2', text: 'reply', permalink: 'https://acme.slack.com/archives/G1/p800000001?thread_ts=700.000001&cid=G1' },
+    { channel: { id: 'D1', name: 'U2', is_im: true }, ts: '600.000001', user: 'U2', text: '', files: [{ name: 'budget.pdf' }] },
+    { channel: {}, ts: '500.000001', text: 'no channel' }
+  ]
+  const page = await ask('search.run', { teamId: 'T1', query: '  budget ' })
+  const call = calls.findLast((c) => c.method === 'search.messages')
+  assert.deepEqual([call.params.query, call.params.sort, call.params.sort_dir, call.params.page], ['budget', 'timestamp', 'desc', '1'])
+  assert.deepEqual(
+    page.hits.map((x) => [x.channel, x.kind, x.threadTs, x.text]),
+    [
+      ['C7', 'channel', null, 'budget is <@U2>'],
+      ['G1', 'private', '700.000001', 'reply'],
+      ['D1', 'dm', null, 'budget.pdf']
+    ]
+  )
+  assert.equal(page.hits[0].channelName, 'design')
+  assert.ok(page.users.some((u) => u.id === 'U8'), 'someone outside the team list comes with the page')
+  // A DM found by your own words: the other person (here from another org) is named by the channel.
+  slackState.matches = [{ channel: { id: 'D7', name: 'U7', is_im: true }, ts: '950.000001', user: 'U1', text: 'see you' }]
+  const dm = await ask('search.run', { teamId: 'T1', query: 'see' })
+  assert.ok(dm.users.some((u) => u.id === 'U7'), 'the other person of a DM comes with the page')
+  await assert.rejects(ask('search.run', { teamId: 'T1', query: '   ' }), (e) => e.code === 'invalid_params')
+  await assert.rejects(ask('search.run', { teamId: 'T1', query: 'x', page: 0 }), (e) => e.code === 'invalid_params')
+  await assert.rejects(ask('search.run', { teamId: 'T1', query: 'x'.repeat(501) }), (e) => e.code === 'invalid_params')
+})
+
 test('Slack channel read marks found on the first look survive a worker restart', async () => {
   const first = fakeOrca()
   await first.ask('ws.connect', { token: 'xoxp-acme' })
