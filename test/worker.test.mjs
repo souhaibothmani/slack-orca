@@ -74,6 +74,7 @@ function fakeSlack() {
         ]
       })
     }
+    if (method === 'conversations.replies' && slackState.replies) return json(slackState.replies(params))
     if (method === 'conversations.replies') return json({ ok: true, messages: [{ ts: '1.000001', user: 'U2', text: 'parent', thread_ts: '1.000001' }, { ts: '1.500000', user: 'U1', text: 'r', thread_ts: '1.000001' }] })
     if (method === 'chat.postMessage') {
       slackState.posted.push(params)
@@ -1093,4 +1094,38 @@ test('publicHttps: only https on a public host name', () => {
   for (const ok of ['https://i.ytimg.com/vi/a/hq.jpg', 'https://cdn.example.com/x.png']) assert.equal(publicHttps(ok), true, ok)
   for (const bad of ['http://i.ytimg.com/x', 'https://127.0.0.1/x', 'https://192.168.1.4/x', 'https://[::1]/x', 'https://localhost/x', 'https://printer.local/x', 'https://intranet/x', 'https://a:b@cdn.example.com/x', 'nope'])
     assert.equal(publicHttps(bad), false, bad)
+})
+
+test('threads.mine lists the threads you are in, newest reply first, and keeps the answer a minute', async () => {
+  const { ask } = fakeOrca()
+  await ask('ws.connect', { token: 'xoxp-acme' })
+  // My reply in C1's thread 100, my plain message 200 in C2 (it got replies), my message 300 with none,
+  // and a mention of me in the thread 400 of G1.
+  slackState.matches = [
+    { channel: { id: 'C1', name: 'general' }, ts: '150.000001', user: 'U1', text: 'mine', permalink: 'https://acme.slack.com/archives/C1/p150000001?thread_ts=100.000001&cid=C1' },
+    { channel: { id: 'C2', name: 'web' }, ts: '200.000001', user: 'U1', text: 'question' },
+    { channel: { id: 'C2', name: 'web' }, ts: '300.000001', user: 'U1', text: 'alone' },
+    { channel: { id: 'G1', name: 'leads', is_private: true }, ts: '450.000001', user: 'U2', text: '<@U1> look', permalink: 'https://acme.slack.com/archives/G1/p450000001?thread_ts=400.000001&cid=G1' }
+  ]
+  const latest = { '100.000001': '160.000001', '200.000001': '500.000001', '400.000001': '450.000001' }
+  slackState.replies = (p) => {
+    const reply = latest[p.ts]
+    return { ok: true, messages: [{ ts: p.ts, user: 'U2', text: `root ${p.ts}`, thread_ts: p.ts, ...(reply ? { reply_count: 2, latest_reply: reply, reply_users: ['U2', 'U1'] } : {}) }] }
+  }
+  const before = calls.length
+  const a = await ask('threads.mine', { teamId: 'T1' })
+  assert.deepEqual(a.threads.map((t) => [t.channel, t.threadTs, t.latestReply]), [
+    ['C2', '200.000001', '500.000001'],
+    ['G1', '400.000001', '450.000001'],
+    ['C1', '100.000001', '160.000001']
+  ])
+  assert.equal(a.threads[1].kind, 'private')
+  assert.deepEqual(a.threads[0].replyUsers, ['U2', 'U1'])
+  const searches = calls.slice(before).filter((c) => c.method === 'search.messages').map((c) => c.params.query)
+  assert.deepEqual(searches, ['from:<@U1>', '<@U1>'])
+  // Asked again within the minute: no new call to Slack.
+  const n = calls.length
+  await ask('threads.mine', { teamId: 'T1' })
+  assert.equal(calls.length, n)
+  slackState.replies = null
 })

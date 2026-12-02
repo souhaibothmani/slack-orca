@@ -229,6 +229,8 @@ const S = {
   lightbox: null,
   /** The search screen (Cmd+F): { teamId, query, asked, hits, total, page, pages, loading, error, from }. */
   search: null,
+  /** The Threads screen: { teamId, items, loading, error }. */
+  threadList: null,
   /** A message opened from search, marked for a few seconds: { ts, until }. */
   highlight: null
 }
@@ -2496,6 +2498,82 @@ function activityRow(item) {
   )
 }
 
+// ---------- Threads: every thread you are in, newest reply first (as Slack's Threads view) ----------
+
+let threadsSeq = 0
+async function openThreads(fresh = false) {
+  const teamId = S.nav.team
+  if (!teamId) return
+  if (S.nav.screen !== 'threads') go({ screen: 'threads', team: teamId })
+  const kept = S.threadList?.teamId === teamId ? S.threadList : null
+  S.threadList = { teamId, items: kept?.items ?? null, loading: true, error: null }
+  render()
+  const seq = ++threadsSeq
+  try {
+    const answer = await request('threads.mine', { teamId, fresh }, { timeoutMs: 120_000 })
+    if (seq !== threadsSeq || S.threadList?.teamId !== teamId) return
+    addUsers(teamId, answer.users)
+    S.threadList = { teamId, items: answer.threads, loading: false, error: null }
+  } catch (e) {
+    if (seq !== threadsSeq || S.threadList?.teamId !== teamId) return
+    S.threadList = { teamId, items: kept?.items ?? null, loading: false, error: e?.message || 'Threads did not load.' }
+  }
+  render()
+}
+
+function threadRow(t) {
+  const c = ctx()
+  const conv = convOf(t.channel)
+  const where = conv
+    ? conv.kind === 'channel' || conv.kind === 'private'
+      ? '#' + conv.name
+      : convTitle(c, conv)
+    : t.kind === 'dm'
+      ? userLabel(c, t.channelName)
+      : t.kind === 'group'
+        ? groupTitle(c, t.channelName)
+        : '#' + t.channelName
+  const who = t.root.user ? userLabel(c, t.root.user) : t.root.botName ?? ''
+  const text = preview(t.root.text, c, 200) || 'File or attachment'
+  // New replies since you last looked: the same mark the home's Thread section uses.
+  const fresh = (S.activity.get(S.nav.team)?.threads ?? []).find((x) => x.channel === t.channel && x.threadTs === t.threadTs)
+  return h(
+    'button',
+    { class: `activity thread-item${fresh ? ' unread' : ''}`, key: `t-${t.channel}-${t.threadTs}`, onclick: () => openActivity({ channel: t.channel, threadTs: t.threadTs }) },
+    h('span', { class: 'kind' }, icon('thread')),
+    h(
+      'span',
+      { class: 'activity-text' },
+      h('span', { class: 'activity-title' }, where, h('span', { class: 'activity-time' }, `${dayLabel(t.latestReply)} ${clock(t.latestReply)}`)),
+      h('span', { class: 'activity-preview' }, who ? `${who}: ${text}` : text),
+      h(
+        'span',
+        { class: 'thread-foot' },
+        t.replyUsers.map((u) => avatar(u, userLabel(c, u), true)),
+        h('span', {}, `${t.replyCount} ${t.replyCount === 1 ? 'reply' : 'replies'}`)
+      )
+    ),
+    fresh ? badge(fresh.count, fresh.mention) : null
+  )
+}
+
+function threadsScreen() {
+  const l = S.threadList
+  const head = [
+    h('button', { class: 'back', 'aria-label': 'Back', onclick: () => go({ screen: 'home', team: S.nav.team }) }, icon('back')),
+    h('span', { class: 'title' }, 'Threads'),
+    h('div', { class: 'spacer' }),
+    iconButton('refresh', 'Refresh', () => void openThreads(true), { disabled: !!l?.loading, spin: !!l?.loading })
+  ]
+  const body = []
+  if (l?.error) body.push(h('div', { class: 'empty', role: 'status' }, l.error))
+  if (!l?.items) {
+    if (l?.loading) body.push(h('div', { class: 'skeleton' }), h('div', { class: 'skeleton' }), h('div', { class: 'skeleton' }))
+  } else if (!l.items.length) body.push(h('div', { class: 'empty' }, 'No threads with you lately.'))
+  else body.push(l.items.map(threadRow))
+  return page(head, body)
+}
+
 function sectionHead(key, label, iconName, count) {
   const folded = isFolded(key)
   return h(
@@ -2522,6 +2600,7 @@ function homeScreen() {
     ),
     h('div', { class: 'spacer' }),
     iconButton('search', `Search messages (${MOD}+F)`, openSearch),
+    iconButton('thread', 'Threads', () => void openThreads()),
     iconButton('compose', 'New message', () => root.querySelector('[data-k="filter"]')?.focus()),
     iconButton('refresh', 'Refresh', () => (loadTeam(true), loadActivity(S.nav.team)), { disabled: busy(), spin: busy() }),
     wsMenu()
@@ -3119,6 +3198,7 @@ function screen() {
   if (S.nav.screen === 'thread' && S.thread) return threadScreen()
   if (S.nav.screen === 'members' && S.nav.channel) return membersScreen()
   if (S.nav.screen === 'search' && S.search) return searchScreen()
+  if (S.nav.screen === 'threads') return threadsScreen()
   return homeScreen()
 }
 

@@ -128,6 +128,13 @@ const answers = {
     return { ok: true }
   },
   'thread.read': () => ({ ok: true }),
+  // As the worker: threads you are in, newest reply first.
+  'threads.mine': ({ teamId }) => {
+    window.__threadsAsked = (window.__threadsAsked || 0) + 1
+    if (teamId !== 'T1') return { threads: [], users: [] }
+    const root = history.C2[5]
+    return { threads: [{ channel: 'C2', channelName: 'web-dev', kind: 'channel', threadTs: root.ts, root, replyCount: 2, latestReply: ts(30), replyUsers: ['U2', 'U1'] }], users: [] }
+  },
   'activity.readAll': ({ part }) => ((activity.T1[part] = []), (window.__readAll = (window.__readAll || []).concat([part])), { ok: true }),
   // As search.messages: every message of T1 with the words, newest first; a reply carries its thread.
   // One workspace each: only that workspace's channels.

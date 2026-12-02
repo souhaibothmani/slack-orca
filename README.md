@@ -16,6 +16,11 @@ Slack in Orca's right sidebar, as yourself. Two screens:
      so a channel muted in Slack is not muted here (and the other way round).
    - **Mark as read** on New and Thread clears them (New also in Slack).
    - **Search channels and people** finds conversations, and people you have no DM with yet (**People**).
+   - **Threads** (the speech bubble at the top): every thread you are in, newest reply first, read
+     or not, as Slack's own Threads view: where it is, who started it, the repliers and the count;
+     threads with new replies are marked. A click opens the thread. Slack's public API has no list
+     of your threads, so the plugin finds them from your newest 50 messages and 30 mentions of you
+     (two searches) and asks each (up to 20) for its last reply; the list is kept a minute.
    - **Search**: Cmd+F (Ctrl+F), or the magnifier at the top, searches **every connected
      workspace** at once. As you type, **Chats** shows the channels, DMs, group DMs and people whose
      name matches, in all workspaces (a click goes there, switching workspace); under it,

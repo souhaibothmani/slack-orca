@@ -1,7 +1,7 @@
 // The plugin's own worker: the only part that talks to Slack (panel frames have no network).
 // Orca starts it on the panel's first plugin.request and transpiles this file when it loads.
 import type { OrcaWorkerApi } from 'orca/worker'
-import type { Activity, ActivityItem, Conv, HistoryPage, NotifyTarget, SearchHit, SlackFile, SlackMessage, SlackPreview, SlackUser, TeamData, Totals, Workspace } from './protocol'
+import type { Activity, ActivityItem, Conv, HistoryPage, NotifyTarget, SearchHit, SlackFile, SlackMessage, SlackPreview, SlackUser, TeamData, ThreadItem, Totals, Workspace } from './protocol'
 import { createNotifier } from './notify.ts'
 import type { Note, NotifierOptions } from './notify.ts'
 
@@ -750,6 +750,7 @@ export default function activate(orca: OrcaWorkerApi): void {
   orca.panels.handle('ws.disconnect', async ({ teamId }) => {
     if (!isId(teamId)) throw fail('invalid_params', 'Unknown workspace.')
     bump(teamId)
+    myThreads.delete(teamId)
     await orca.secrets.delete(tokenKey(teamId)).catch(() => undefined)
     await orca.storage.delete(tokenKey(teamId))
     const workspaces = (await list()).filter((w) => w.teamId !== teamId)
@@ -1549,6 +1550,61 @@ export default function activate(orca: OrcaWorkerApi): void {
     const people = hits.map((x) => ({ user: x.user, text: x.kind === 'dm' && /^[UW][A-Z0-9]+$/.test(x.channelName) ? `${x.text} <@${x.channelName}>` : x.text }))
     const users = await missingUsers(teamId, key, people as unknown as SlackMessage[])
     return { hits, total: Number(raw.messages?.total ?? hits.length) || 0, page: Number(paging.page ?? at) || at, pages: Number(paging.pages ?? 1) || 1, users }
+  })
+
+  /**
+   * Threads you are in. Slack's public API has no list of them: your newest messages and the
+   * messages naming you (2 searches) give the threads; each is asked once for its last reply
+   * (conversations.replies, at most 20). Kept a minute per workspace: opening the list again is free.
+   */
+  const myThreads = new Map<string, { at: number; answer: { threads: ThreadItem[]; users: SlackUser[] } }>()
+  orca.panels.handle('threads.mine', async ({ teamId, fresh }) => {
+    const kept = myThreads.get(teamId)
+    if (kept && Date.now() - kept.at < (fresh ? 15_000 : 60_000)) return kept.answer
+    const key = await token(teamId)
+    const selfId = selfOf(teamId, await list())
+    if (!selfId) throw fail('not_found', 'Unknown workspace.')
+    const hits: SearchHit[] = []
+    for (const [query, count] of [[`from:<@${selfId}>`, 50], [`<@${selfId}>`, 30]] as const) {
+      const raw = await slack(key, 'search.messages', { query, sort: 'timestamp', sort_dir: 'desc', count, page: 1, highlight: false })
+      hits.push(...((raw.messages?.matches as Raw[]) ?? []).map(toSearchHit).filter((x): x is SearchHit => x !== null))
+    }
+    // One per thread; a reply is surely in a thread, a plain message only if it got replies.
+    const cands = new Map<string, { hit: SearchHit; root: string; reply: boolean }>()
+    for (const h of hits) {
+      const root = h.threadTs ?? h.ts
+      const k = `${h.channel}:${root}`
+      const reply = !!h.threadTs && h.threadTs !== h.ts
+      const had = cands.get(k)
+      if (!had || (reply && !had.reply)) cands.set(k, { hit: h, root, reply })
+    }
+    const asked = [...cands.values()].sort((a, b) => Number(b.reply) - Number(a.reply) || cmpTs(b.hit.ts, a.hit.ts)).slice(0, 20)
+    const threads: ThreadItem[] = []
+    for (const c of asked) {
+      try {
+        const raw = await slack(key, 'conversations.replies', { channel: c.hit.channel, ts: c.root, limit: 1 })
+        const root = (raw.messages as Raw[] | undefined)?.[0]
+        const count = Number(root?.reply_count ?? 0)
+        if (!root || !count) continue
+        threads.push({
+          channel: c.hit.channel,
+          channelName: c.hit.channelName,
+          kind: c.hit.kind,
+          threadTs: c.root,
+          root: toMessage(root, selfId),
+          replyCount: count,
+          latestReply: String(root.latest_reply ?? root.ts),
+          replyUsers: (Array.isArray(root.reply_users) ? root.reply_users : []).filter(isId).slice(0, 5)
+        })
+      } catch {
+        // A thread in a channel left since, or deleted: not listed.
+      }
+    }
+    threads.sort((a, b) => cmpTs(b.latestReply, a.latestReply))
+    const people = threads.map((t) => ({ user: t.root.user, text: `${t.root.text} ${t.replyUsers.map((u) => `<@${u}>`).join(' ')}${t.kind === 'dm' && /^[UW][A-Z0-9]+$/.test(t.channelName) ? ` <@${t.channelName}>` : ''}` }))
+    const answer = { threads, users: await missingUsers(teamId, key, people as unknown as SlackMessage[]) }
+    myThreads.set(teamId, { at: Date.now(), answer })
+    return answer
   })
 
   /** "Mark as read" on New or Thread: every item shown becomes read (conversations in Slack too). */

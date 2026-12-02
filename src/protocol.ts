@@ -53,6 +53,8 @@ declare module 'orca' {
     'conv.mute': { input: { teamId: string; channel: string; muted: boolean }; output: { muted: string[] } }
     /** Searches every message the person can see in the workspace (search.messages), newest first. */
     'search.run': { input: { teamId: string; query: string; page?: number }; output: SearchPage }
+    /** Threads you are in (you wrote in them, or are named), newest reply first, read or not. */
+    'threads.mine': { input: { teamId: string; fresh?: boolean }; output: { threads: ThreadItem[]; users: SlackUser[] } }
     /** Every item under New ('convs') or Thread ('threads') becomes read. */
     'activity.readAll': { input: { teamId: string; part: 'convs' | 'threads' }; output: { ok: true } }
     'thread.read': { input: { teamId: string; channel: string; threadTs: string; ts: string }; output: { ok: true } }
@@ -241,6 +243,20 @@ export type SearchHit = {
   user: string | null
   botName: string | null
   text: string
+}
+
+/** A thread you are in, as Slack's own Threads view lists it. */
+export type ThreadItem = {
+  channel: string
+  /** As search gives it (a DM's is the other person's id): for chats not in the team list. */
+  channelName: string
+  kind: 'channel' | 'private' | 'dm' | 'group'
+  threadTs: string
+  root: SlackMessage
+  replyCount: number
+  latestReply: string
+  /** Who replied (up to 5), for the row's faces. */
+  replyUsers: string[]
 }
 
 export type SearchPage = {

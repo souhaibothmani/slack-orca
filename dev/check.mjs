@@ -650,6 +650,19 @@ await page.evaluate(() => window.orca.__emit('notify.open', { target: { teamId: 
 await page.waitForTimeout(600)
 if (!(await page.isVisible('.head .title >> text=Sofia')) || (await composeText()) !== 'half a thought') fail('notify.open took the panel away from a message being written')
 
+// Threads: the button on the home lists the threads you are in; one opens its thread.
+await page.click('.head .back')
+await page.waitForSelector('[aria-label="Threads"]')
+await page.click('[aria-label="Threads"]')
+await page.waitForSelector('.thread-item >> text=#web-dev')
+if (!(await page.isVisible('.thread-item >> text=2 replies'))) fail('thread row has no reply count')
+await snap('13-threads')
+await page.click('.thread-item')
+await page.waitForSelector('.head >> text=Thread')
+await page.click('.head .back')
+await page.click('.head .back')
+await page.waitForSelector('[aria-label="Threads"]')
+
 console.log('sent:', JSON.stringify(await get('__sent')))
 console.log('errors', JSON.stringify(errors))
 if (errors.length) process.exitCode = 1
