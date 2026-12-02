@@ -301,7 +301,11 @@ test('sections: most recent first (newest message seen, else Slack\'s changed ti
 
 test('emoji you use most (Slack names)', async () => {
   const { countEmoji, addUsage, topEmoji } = await import('../panel/logic.js')
-  assert.deepEqual(countEmoji('done :tada: :tada: 🙏 :not-an-emoji: :wave::skin-tone-3:'), { tada: 2, 'wave::skin-tone-3': 1, pray: 1 })
+  assert.deepEqual(countEmoji('done :tada: :tada: 🙏 :not-an-emoji: :wave::skin-tone-3:'), { tada: 2, wave: 1, pray: 1 })
+  // One emoji, one name: synonyms, the character and its skin tones count together.
+  assert.deepEqual(countEmoji(':+1: :thumbsup: 👍 👍🏽 :+1::skin-tone-4:'), { '+1': 5 })
+  // Symbols that draw as text are not emoji.
+  assert.deepEqual(countEmoji('© 2026 Acme™'), {})
   const u = addUsage(addUsage({}, { tada: 2, pray: 1 }, 1), { pray: 1, fire: 1 }, 2)
   assert.deepEqual(topEmoji(u, 2), ['pray', 'tada'])
 })

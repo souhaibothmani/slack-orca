@@ -189,18 +189,25 @@ function nameOfChar(char) {
   return BY_CHAR.get(char) ?? BY_CHAR.get(char.replace(/\uFE0F/g, '')) ?? BY_CHAR.get(plain) ?? null
 }
 
+/** One name per emoji: ":thumbsup:", ":+1:", 👍 and 👍🏽 all count as "+1". */
+export function emojiKey(name) {
+  const base = String(name).replace(/::skin-tone-[2-6](?:-[2-6])?$/, '')
+  const char = emoji(base)
+  return char ? (nameOfChar(char) ?? base) : null
+}
+
 /** How many times each emoji is in a text: ":name:" tokens and emoji typed as characters. */
 export function countEmoji(text) {
   const out = {}
-  const add = (n) => (out[n] = (out[n] ?? 0) + 1)
+  const add = (n) => n && (out[n] = (out[n] ?? 0) + 1)
   const s = String(text ?? '')
-  for (const m of s.matchAll(NAME_TOKEN)) if (emoji(m[1])) add(m[1])
+  for (const m of s.matchAll(NAME_TOKEN)) add(emojiKey(m[1]))
   const rest = s.replace(NAME_TOKEN, ' ')
   if (typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function') {
     for (const { segment } of new Intl.Segmenter().segment(rest)) {
-      if (!/\p{Extended_Pictographic}/u.test(segment)) continue
-      const n = nameOfChar(segment)
-      if (n) add(n)
+      // Real emoji only: © or ™ draw as text; a keycap (1️⃣) or a skin tone counts.
+      if (!/\p{Emoji_Presentation}|\uFE0F|[\u{1F3FB}-\u{1F3FF}]|\u20E3/u.test(segment)) continue
+      add(nameOfChar(segment))
     }
   }
   return out

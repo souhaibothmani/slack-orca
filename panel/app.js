@@ -33,6 +33,7 @@ import {
   userLabel,
   addUsage,
   countEmoji,
+  emojiKey,
   topEmoji
 } from './logic.js'
 import { appendQuote, buildRich, caretText, caretToEnd, insertChip, insertLink, insertPlain, leaveQuote, serializeRich, toggleCode, toggleQuote, wholeWords } from './rich.js'
@@ -254,8 +255,11 @@ function useEmoji(counts, seededTeam = null) {
   S.emojiUsage = addUsage(S.emojiUsage, counts)
   emojiWrites = emojiWrites
     .then(async () => {
-      const stored = await orca.storage.get(EMOJI_KEY).catch(() => null)
+      // A failed read is not "nothing stored": writing then would wipe every count.
+      const stored = await orca.storage.get(EMOJI_KEY)
       const base = stored && typeof stored === 'object' ? stored : { usage: {}, seeded: [] }
+      // Another panel seeded this workspace meanwhile: its counts are in already.
+      if (seededTeam && (base.seeded ?? []).includes(seededTeam)) counts = {}
       const next = { usage: addUsage(base.usage, counts), seeded: seededTeam ? [...new Set([...(base.seeded ?? []), seededTeam])] : (base.seeded ?? []) }
       S.emojiUsage = next.usage
       await orca.storage.set(EMOJI_KEY, next)
@@ -272,18 +276,23 @@ async function seedEmojiUsage() {
   if (seeding) return
   seeding = true
   try {
-    const saved = await loadEmojiUsage()
     for (const w of S.workspaces ?? []) {
-      if ((saved.seeded ?? []).includes(w.teamId)) continue
+      // Read again per workspace: another panel may have done it meanwhile.
+      const saved = await loadEmojiUsage()
+      if ((saved.seeded ?? []).includes(w.teamId) || !w.userId) continue
       const counts = {}
+      let answered = false
       for (let page = 1; page <= 3; page++) {
         await new Promise((r) => setTimeout(r, 4000))
-        const answer = await request('search.run', { teamId: w.teamId, query: 'from:me', page }).catch(() => null)
+        // Your own messages, by your id (as Slack's own search writes it).
+        const answer = await request('search.run', { teamId: w.teamId, query: `from:<@${w.userId}>`, page }).catch(() => null)
         if (!answer) break
+        answered = true
         for (const hit of answer.hits) for (const [k, c] of Object.entries(countEmoji(hit.text))) counts[k] = (counts[k] ?? 0) + c
         if (page >= answer.pages) break
       }
-      useEmoji(counts, w.teamId)
+      // Slack said nothing (busy, offline): tried again next time, not marked done.
+      if (answered) useEmoji(counts, w.teamId)
     }
   } finally {
     seeding = false
@@ -950,13 +959,14 @@ async function react(m, name) {
   const conv = S.conv
   if (!conv) return
   const on = !m.reactions.find((r) => r.name === name)?.mine
-  if (on) useEmoji({ [name]: 1 })
   const before = m.reactions
   m.reactions = toggleReaction(m.reactions, name, ctx().selfId)
   S.emojiFor = null
   render()
   const [teamId, channel] = conv.key.split(':')
   const answer = await run(() => request('reaction.set', { teamId, channel, ts: m.ts, name, on }))
+  const key = emojiKey(name)
+  if (answer && on && key) useEmoji({ [key]: 1 })
   if (!answer) {
     m.reactions = before
     render()
@@ -1543,7 +1553,8 @@ function emojiPicker(m) {
         if (e.key === 'Escape') return (S.emojiFor = null), render()
         if (e.key !== 'Enter') return
         const now = S.emojiQuery.trim().toLowerCase()
-        const best = searchEmoji(now, 1)[0]
+        // With no search, the first shown is the most used.
+        const best = (now ? null : topEmoji(S.emojiUsage, 1)[0]) ?? searchEmoji(now, 1)[0]
         const target = [...(S.conv?.messages ?? []), ...(S.thread?.messages ?? [])].find((x) => x.ts === S.emojiFor)
         if (best && target) react(target, best)
       }
@@ -2085,7 +2096,8 @@ function emojiIntoPicker(field) {
         if (e.key === 'Escape') return e.preventDefault(), closeEmojiInto()
         if (e.key !== 'Enter' || !S.emojiInto) return
         e.preventDefault()
-        const best = searchEmoji(S.emojiInto.query.trim().toLowerCase(), 1)[0]
+        const q = S.emojiInto.query.trim().toLowerCase()
+        const best = (q ? null : topEmoji(S.emojiUsage, 1)[0]) ?? searchEmoji(q, 1)[0]
         if (best) insertEmoji(best)
       }
     }),
@@ -3304,6 +3316,8 @@ orca.plugin.on('ws.changed', ({ workspaces }) => {
   for (const id of S.teams.keys()) if (!workspaces.some((w) => w.teamId === id)) S.teams.delete(id)
   for (const id of ctxMemo.keys()) if (!workspaces.some((w) => w.teamId === id)) ctxMemo.delete(id)
   setWorkspaces(workspaces)
+  // A workspace connected now gets its emoji analysis too.
+  void seedEmojiUsage()
 })
 
 // Another panel wrote in the open conversation: show it now instead of at the next poll.

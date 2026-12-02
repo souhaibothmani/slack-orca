@@ -139,6 +139,12 @@ const answers = {
     const hit = (channel, m, threadTs) => ({ channel, channelName: t.convs.find((c) => c.id === channel)?.name ?? '', kind: kindOf(channel), ts: m.ts, threadTs, user: m.user ?? null, botName: m.botName ?? null, text: m.text })
     const hits = []
     const mine = (channel) => t.convs.some((c) => c.id === channel)
+    // "from:<@U1>": that person's messages (the emoji analysis asks for your own).
+    const from = /^from:<@(\w+)>$/.exec(query)?.[1]
+    if (from) {
+      for (const [channel, list] of Object.entries(history)) if (mine(channel)) for (const m of list) if (m.user === from) hits.push(hit(channel, m, null))
+      return { hits, total: hits.length, page: 1, pages: 1, users: [] }
+    }
     for (const [channel, list] of Object.entries(history)) if (mine(channel)) for (const m of list) if (m.text?.toLowerCase().includes(q)) hits.push(hit(channel, m, null))
     for (const list of Object.values(threads)) {
       const channel = Object.keys(history).find((c) => history[c].some((x) => x.ts === list[0].ts)) ?? 'C2'
