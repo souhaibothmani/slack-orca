@@ -2889,6 +2889,55 @@ async function jumpTo(hit) {
   }
 }
 
+// ---------- notifications ----------
+
+/** The last notification target opened: a click posts it and a returning panel asks for it too. */
+let lastTarget = { key: '', at: 0 }
+
+/** A message being written (text or files in the open message box, or an edit): a notification
+ *  must not take the person away from it. */
+function writing() {
+  if (S.editing) return true
+  if (S.nav.screen !== 'conv' && S.nav.screen !== 'thread') return false
+  const key = draftKey()
+  return Boolean(S.drafts.get(key)?.text?.replace(/[\u200b\s]/g, '')) || attached(key).length > 0
+}
+
+/** Opens what a notification points to: its chat at the message, its thread for a reply, or
+ *  (no channel) the workspace's home. Uses the search's jump, so a newer jump cancels it. */
+async function openTarget(target) {
+  if (!target || typeof target.teamId !== 'string') return
+  if (writing()) return
+  const key = `${target.teamId}:${target.channel}:${target.ts}:${target.threadTs}`
+  if (key === lastTarget.key && Date.now() - lastTarget.at < 5000) return
+  // A click while the panel still starts: its workspaces first.
+  if (!S.workspaces) await started
+  if (!S.workspaces?.some((w) => w.teamId === target.teamId)) return
+  lastTarget = { key, at: Date.now() }
+  if (S.lightbox) closeLightbox()
+  if (S.forward) closeForward()
+  if (!target.channel) {
+    const seq = ++jumpSeq
+    if (!(await switchTo(target.teamId, seq))) return
+    S.conv = null
+    S.thread = null
+    go({ screen: 'home', team: target.teamId })
+    return
+  }
+  if (!target.ts) {
+    const seq = ++jumpSeq
+    if (await switchTo(target.teamId, seq)) await openConv(target.channel)
+    return
+  }
+  await jumpTo({ team: target.teamId, channel: target.channel, ts: target.ts, threadTs: target.threadTs ?? null })
+}
+
+/** A notification shown while no panel could take a click (Orca's own): open its chat now. */
+async function openPending() {
+  const answer = await request('notify.pending').catch(() => null)
+  if (answer?.target) await openTarget(answer.target)
+}
+
 function whereOf(hit) {
   const c = ctxOf(hit.team)
   const conv = S.teams.get(hit.team)?.convs.find((x) => x.id === hit.channel)
@@ -3289,6 +3338,7 @@ setInterval(async () => {
 
 document.addEventListener('visibilitychange', () => {
   sendFocus()
+  if (document.visibilityState === 'visible') void openPending()
   // Back in sight: what is on screen now counts as read.
   if (document.visibilityState === 'visible' && S.nav.screen === 'conv' && S.conv?.loaded) markConvRead(S.conv)
 })
@@ -3312,6 +3362,14 @@ orca.plugin.on('team.changed', async ({ teamId }) => {
   render()
 })
 
+// A native notification was clicked: Orca is in front, go to that chat.
+orca.plugin.on('notify.open', async ({ target }) => {
+  await openTarget(target)
+  // The worker also keeps it for a panel that was not open: take it, so the next return to the
+  // panel does not open it again.
+  void request('notify.pending').catch(() => undefined)
+})
+
 orca.plugin.on('ws.changed', ({ workspaces }) => {
   for (const id of S.teams.keys()) if (!workspaces.some((w) => w.teamId === id)) S.teams.delete(id)
   for (const id of ctxMemo.keys()) if (!workspaces.some((w) => w.teamId === id)) ctxMemo.delete(id)
@@ -3328,7 +3386,11 @@ orca.plugin.on('conv.touched', ({ teamId, channel }) => {
 })
 
 render()
-void loadWorkspaces().then(() => void seedEmojiUsage())
+const started = loadWorkspaces()
+void started.then(() => {
+  void seedEmojiUsage()
+  void openPending()
+})
 void loadFavorites()
 void loadEmojiUsage().then(() => render())
 // Favourites or emoji counts changed in another panel.

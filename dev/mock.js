@@ -62,6 +62,8 @@ const history = {
 const threads = { [ts(40)]: [history.C2[5], m(ts(35), 'U2', 'Fine for me'), m(ts(30), 'U1', 'Ok, moved.')] }
 // The other workspace has its own copy of a word, for the search over every workspace.
 history.C9 = [m(ts(12), 'U8', 'The side project cert is renewed.')]
+// Messages dev/check.mjs points notifications at.
+Object.assign(window, { __c9ts: history.C9[0].ts, __rootTs: ts(40), __replyTs: ts(35) })
 const item = (channel, count, mention, minsAgo, user, text, threadTs = null) => ({ channel, threadTs, count, mention, latestTs: ts(minsAgo), preview: { user, botName: null, text } })
 const activity = {
   T1: {
@@ -160,6 +162,12 @@ const answers = {
     if (p.muted) a.convs = a.convs.filter((x) => x.channel !== p.channel || x.mention)
     return { muted: a.muted }
   },
+  // What a notification left for a returning panel (dev/check.mjs sets window.__pending), once.
+  'notify.pending': () => {
+    const target = window.__pending ?? null
+    window.__pending = null
+    return { target }
+  },
   'conv.focus': (p) => ((window.__focus = (window.__focus || []).concat([p.channel])), { ok: true }),
   'conv.open': ({ userId }) => {
     const conv = { id: 'D9', kind: 'dm', name: '', userId }
@@ -201,6 +209,8 @@ window.orca = {
     },
     on: (e, fn) => ((handlers[e] ||= []).push(fn), { dispose() {} })
   },
+  /** The worker posting an event to the panel (dev/check.mjs only). */
+  __emit: (e, payload) => (handlers[e] || []).forEach((fn) => fn(payload)),
   // The plugin's storage, kept for the tab like Orca keeps it across panel reloads.
   storage: {
     get: async (k) => JSON.parse(sessionStorage.getItem('orca.' + k) ?? 'null'),

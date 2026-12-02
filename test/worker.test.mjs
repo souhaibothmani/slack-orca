@@ -2,7 +2,7 @@
 // node --experimental-strip-types --test test/
 import assert from 'node:assert/strict'
 import { beforeEach, test } from 'node:test'
-import activate, { publicHttps, OPTIONAL_SCOPES, SCOPES, STATE_VERSION, baseline, compute, deactivate, emptyState, fitPage, plainLine, sinceDay, toHit } from '../src/worker.ts'
+import activate, { publicHttps, OPTIONAL_SCOPES, SCOPES, STATE_VERSION, baseline, compute, deactivate, emptyState, fitPage, loadTextLogic, noteOf, readable, sinceDay, toHit, useNotifyOptions } from '../src/worker.ts'
 
 const ALL_SCOPES = SCOPES.join(',')
 let calls
@@ -161,6 +161,8 @@ function fakeOrca({ keychain = true, storage: shared, secrets: sharedSecrets } =
   return { ask, storage, secrets, posts, shown, tick, start, settle }
 }
 
+// No alerter: a Mac with it installed shows no real notification while the tests run.
+useNotifyOptions({ alerter: null })
 beforeEach(fakeSlack)
 
 test('connect: refuses bot tokens and missing scopes, keeps a good token in the keychain', async () => {
@@ -372,8 +374,8 @@ test('baseline: a first look marks everything read except what Slack says, and a
 })
 
 test('plainLine and sinceDay', () => {
-  const users = new Map([['U2', { label: 'Robin' }]])
-  assert.equal(plainLine('hi <@U2> in <#C1|general> <!here> <https://x.io|doc> a &amp; b', users), 'hi @Robin in #general @here doc a & b')
+  const team = { users: [{ id: 'U2', label: 'Robin' }], convs: [], selfId: 'U1' }
+  assert.equal(readable('hi <@U2> in <#C1|general> <!here> <https://x.io|doc> a &amp; b *bold* _it_', team, null), 'hi @Robin in #general @here doc a & b bold it')
   assert.equal(sinceDay(new Date(2026, 11, 1, 10)), '2026-11-29')
 })
 
@@ -392,7 +394,7 @@ test('activity loop: searches, finds what is new, notifies mentions, badges per 
   assert.deepEqual(activity.convs.map((x) => [x.channel, x.count, x.mention]), [['C1', 1, true]])
   assert.deepEqual(totals.T1, { unread: 1, mentions: 1 })
   assert.equal(shown.length, 1)
-  assert.match(shown[0].title, /Robin V in #general/)
+  assert.equal(shown[0].title, 'Robin V · #general · Acme')
   assert.equal(shown[0].body, 'ping @Sam')
   assert.ok(posts.some((p) => p.event === 'activity.changed'))
   await tick()
@@ -533,6 +535,97 @@ test('no desktop notification for the chat open in a visible panel', async () =>
   ]
   await tick()
   assert.deepEqual(shown.map((n) => n.body), ['other chat'])
+  // The chat that was notified is the one a returning panel opens; the open one is never a target.
+  assert.deepEqual((await ask('notify.pending', undefined)).target, { teamId: 'T1', channel: 'D2', ts: '401.000001', threadTs: null })
+})
+
+test('a burst: the three newest messages, after one count of the rest; the newest waits for the panel', async () => {
+  const { ask, tick, shown } = fakeOrca()
+  await ask('ws.connect', { token: 'xoxp-acme' })
+  await tick()
+  // Search answers newest first.
+  slackState.matches = [5, 4, 3, 2, 1].map((n) => ({ type: 'im', channel: { id: 'D1' }, ts: `60${n}.000001`, user: 'U2', text: `m${n}` }))
+  await tick()
+  assert.deepEqual(
+    shown.map((n) => n.body),
+    ['2 more messages for you', 'm3', 'm4', 'm5']
+  )
+  assert.equal(shown[0].title, 'Slack · Acme')
+  assert.deepEqual((await ask('notify.pending', undefined)).target, { teamId: 'T1', channel: 'D1', ts: '605.000001', threadTs: null })
+})
+
+test('notification text: who, where, readable text, and the chat (or thread) it opens', async () => {
+  const logic = await loadTextLogic()
+  assert.ok(logic, "the panel's text helpers load in the worker")
+  const ws = { teamId: 'T1', name: 'Acme' }
+  const team = {
+    selfId: 'U1',
+    users: [
+      { id: 'U1', handle: 'sam', label: 'Sam' },
+      { id: 'U2', handle: 'robin', label: 'Robin V' }
+    ],
+    convs: [
+      { id: 'C1', kind: 'channel', name: 'general', userId: null },
+      { id: 'D1', kind: 'dm', name: '', userId: 'U2' },
+      { id: 'M1', kind: 'group', name: 'mpdm-sam--robin-1', userId: null }
+    ]
+  }
+  const hit = (over) => ({ channel: 'C1', ts: '200.000001', threadTs: null, user: 'U2', botName: null, text: '', kind: null, ...over })
+
+  const channel = noteOf(hit({ text: '*Ship* it <@U1> in <#C1> :tada: &amp; `go`' }), ws, team, logic)
+  assert.deepEqual(channel, {
+    title: 'Robin V',
+    subtitle: '#general · Acme',
+    body: 'Ship it @Sam in #general 🎉 & go',
+    target: { teamId: 'T1', channel: 'C1', ts: '200.000001', threadTs: null },
+    group: 'T1:C1'
+  })
+
+  const dm = noteOf(hit({ channel: 'D1', text: 'hi _there_' }), ws, team, logic)
+  assert.equal(dm.title, 'Robin V')
+  assert.equal(dm.subtitle, 'Direct message · Acme')
+  assert.equal(dm.body, 'hi there')
+  assert.deepEqual(dm.target, { teamId: 'T1', channel: 'D1', ts: '200.000001', threadTs: null })
+  assert.equal(dm.group, 'T1:D1')
+
+  // A DM the team list does not know yet: the kind comes from the search match.
+  assert.equal(noteOf(hit({ channel: 'D7', kind: 'dm', text: 'x' }), ws, team, logic).subtitle, 'Direct message · Acme')
+  assert.equal(noteOf(hit({ channel: 'M1', text: 'x' }), ws, team, logic).subtitle, 'Group DM · Acme')
+
+  const reply = noteOf(hit({ ts: '300.000001', threadTs: '200.000001', text: 'agreed' }), ws, team, logic)
+  assert.equal(reply.subtitle, '#general · Acme · thread')
+  assert.deepEqual(reply.target, { teamId: 'T1', channel: 'C1', ts: '300.000001', threadTs: '200.000001' })
+  // A thread parent (threadTs = ts) is not a reply.
+  assert.equal(noteOf(hit({ threadTs: '200.000001', text: 'x' }), ws, team, logic).target.threadTs, null)
+
+  assert.equal(noteOf(hit({ file: 'image' }), ws, team, logic).body, '🖼 image')
+  assert.equal(noteOf(hit({ file: 'file' }), ws, team, logic).body, '📎 file')
+  assert.equal(noteOf(hit({ user: null, botName: 'GitHub', text: 'PR merged' }), ws, team, logic).title, 'GitHub')
+  // Without the panel's helpers the text still reads.
+  assert.equal(noteOf(hit({ text: '*Ship* it <@U1>' }), ws, team, null).body, 'Ship it @Sam')
+
+  assert.equal(toHit({ channel: { id: 'C1' }, ts: '1.1', user: 'U2', text: '', files: [{ name: 'a.pdf' }, { name: 'b.png', mimetype: 'image/png' }] }).file, 'image')
+  assert.equal(toHit({ channel: { id: 'C1' }, ts: '1.1', user: 'U2', text: '', files: [{ name: 'a.pdf', mimetype: 'application/pdf' }] }).file, 'file')
+  assert.equal(toHit({ channel: { id: 'C1' }, ts: '1.1', user: 'U2', text: 'x' }).file, undefined)
+})
+
+test("without alerter (Linux): Orca's notification with 'title · subtitle', and the target waits once", async () => {
+  const { ask, tick, shown } = fakeOrca()
+  await ask('ws.connect', { token: 'xoxp-acme' })
+  await tick()
+  assert.equal((await ask('notify.pending', undefined)).target, null, 'nothing waits before a notification')
+  slackState.matches = [
+    { channel: { id: 'C1' }, ts: '500.000001', user: 'U2', text: 'reply for <@U1>', permalink: 'https://acme.slack.com/archives/C1/p500000001?thread_ts=450.000001' },
+    { type: 'im', channel: { id: 'D1' }, ts: '490.000001', user: 'U2', text: '', files: [{ name: 'shot.png', mimetype: 'image/png' }] }
+  ]
+  await tick()
+  assert.deepEqual(shown, [
+    { title: 'Robin V · Direct message · Acme', body: '🖼 image' },
+    { title: 'Robin V · #general · Acme · thread', body: 'reply for @Sam' }
+  ])
+  // The newest one is the target a returning panel opens, and only once.
+  assert.deepEqual((await ask('notify.pending', undefined)).target, { teamId: 'T1', channel: 'C1', ts: '500.000001', threadTs: '450.000001' })
+  assert.equal((await ask('notify.pending', undefined)).target, null)
 })
 
 test('file fetches refuse redirects; deactivate stops the loop', async () => {

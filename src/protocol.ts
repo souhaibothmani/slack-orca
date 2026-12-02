@@ -68,6 +68,8 @@ declare module 'orca' {
       input: { teamId: string; channel: string; threadTs?: string; text?: string; files: { uploadId: string; name: string; size: number }[] }
       output: { ok: true }
     }
+    /** The chat a notification left for a panel that comes back (Orca's own notification: no click), once. */
+    'notify.pending': { output: { target: NotifyTarget | null } }
   }
   interface PluginPanelEvents {
     /** A workspace was added or removed (by any panel). */
@@ -78,8 +80,14 @@ declare module 'orca' {
     'activity.changed': { activity: Activity; totals: Record<string, Totals> }
     /** A fresher team list than the one answered from the cache is ready: ask team.load again. */
     'team.changed': { teamId: string }
+    /** A native notification was clicked: go to its chat (or thread). */
+    'notify.open': { target: NotifyTarget }
   }
 }
+
+/** Where a notification leads: a chat, at a message, in its thread when `threadTs` is set.
+ *  `channel` null: the workspace's home (the "N more messages" notification). */
+export type NotifyTarget = { teamId: string; channel: string | null; ts: string | null; threadTs: string | null }
 
 export type Workspace = {
   teamId: string

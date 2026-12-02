@@ -625,6 +625,31 @@ await snap('12b-search-chats')
 await page.click('.found-chat >> text=Robin Vale >> nth=0')
 await page.waitForSelector('.head .title >> text=Robin Vale')
 
+// A clicked notification opens its chat at the message: a reply opens its thread, also in the
+// other workspace; one without a channel opens that workspace's home.
+await page.evaluate(() => window.orca.__emit('notify.open', { target: { teamId: 'T2', channel: 'C9', ts: window.__c9ts, threadTs: null } }))
+await page.waitForSelector('.msg.found >> text=side project cert')
+if (!(await page.isVisible('.head .title >> text=side-sales'))) fail('notify.open did not open #side-sales')
+await page.evaluate(() => window.orca.__emit('notify.open', { target: { teamId: 'T1', channel: 'C2', ts: window.__replyTs, threadTs: window.__rootTs } }))
+await page.waitForSelector('.msg.found >> text=Fine for me')
+if (!(await page.isVisible('text=Thread'))) fail('notify.open of a reply did not open the thread')
+await snap('13-notify-thread')
+// Orca's own notification (no click): the panel coming back opens the chat it left.
+await page.evaluate(() => (window.__pending = { teamId: 'T1', channel: 'D2', ts: null, threadTs: null }))
+await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
+await page.waitForSelector('.head .title >> text=Sofia')
+await page.evaluate(() => window.orca.__emit('notify.open', { target: { teamId: 'T2', channel: null, ts: null, threadTs: null } }))
+await page.waitForSelector('text=side-sales')
+if (!(await page.isVisible('text=Side Project'))) fail('notify.open without a channel did not open the other workspace')
+// A message being written keeps the panel where it is.
+await page.evaluate(() => window.orca.__emit('notify.open', { target: { teamId: 'T1', channel: 'D2', ts: null, threadTs: null } }))
+await page.waitForSelector('.head .title >> text=Sofia')
+await page.click(compose)
+await page.keyboard.type('half a thought')
+await page.evaluate(() => window.orca.__emit('notify.open', { target: { teamId: 'T2', channel: 'C9', ts: window.__c9ts, threadTs: null } }))
+await page.waitForTimeout(600)
+if (!(await page.isVisible('.head .title >> text=Sofia')) || (await composeText()) !== 'half a thought') fail('notify.open took the panel away from a message being written')
+
 console.log('sent:', JSON.stringify(await get('__sent')))
 console.log('errors', JSON.stringify(errors))
 if (errors.length) process.exitCode = 1

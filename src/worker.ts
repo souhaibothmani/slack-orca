@@ -1,7 +1,9 @@
 // The plugin's own worker: the only part that talks to Slack (panel frames have no network).
 // Orca starts it on the panel's first plugin.request and transpiles this file when it loads.
 import type { OrcaWorkerApi } from 'orca/worker'
-import type { Activity, ActivityItem, Conv, HistoryPage, SearchHit, SlackFile, SlackMessage, SlackPreview, SlackUser, TeamData, Totals, Workspace } from './protocol'
+import type { Activity, ActivityItem, Conv, HistoryPage, NotifyTarget, SearchHit, SlackFile, SlackMessage, SlackPreview, SlackUser, TeamData, Totals, Workspace } from './protocol'
+import { createNotifier } from './notify.ts'
+import type { Note, NotifierOptions } from './notify.ts'
 
 const API = 'https://slack.com/api/'
 const LIST_KEY = 'workspaces'
@@ -241,6 +243,8 @@ export type Hit = {
   text: string
   /** From the match itself: 'dm' or 'group' (always yours), else null (a channel, maybe not yours). */
   kind: 'dm' | 'group' | null
+  /** The message carries files: 'image' when one of them is an image. */
+  file?: 'image' | 'file'
 }
 
 /** One search.messages match. Matches carry no thread_ts; a reply's permalink has ?thread_ts=. */
@@ -250,7 +254,8 @@ export function toHit(match: Raw): Hit | null {
   const thread = /[?&]thread_ts=(\d+\.\d+)/.exec(String(match.permalink ?? ''))
   const user = match.user ? String(match.user) : null
   const kind = match.type === 'im' || match.channel?.is_im ? 'dm' : match.type === 'mpim' || match.channel?.is_mpim ? 'group' : null
-  return {
+  const files: Raw[] = Array.isArray(match.files) ? match.files.filter((f: Raw) => f && typeof f === 'object') : []
+  const hit: Hit = {
     channel,
     ts: String(match.ts),
     threadTs: thread ? thread[1] : null,
@@ -259,6 +264,8 @@ export function toHit(match: Raw): Hit | null {
     text: String(match.text ?? ''),
     kind
   }
+  if (files.length) hit.file = files.some((f) => String(f.mimetype ?? '').startsWith('image/')) ? 'image' : 'file'
+  return hit
 }
 
 /** A search.messages match for the search screen; null when it is not a message (no channel or ts). */
@@ -387,20 +394,69 @@ export function compute(
   return { convs: [...convs.values()].sort(newest).slice(0, 40), threads: [...threads.values()].sort(newest).slice(0, 25), alerts }
 }
 
-/** Slack text to one plain line for a desktop notification. */
-export function plainLine(text: string, users: Map<string, SlackUser>): string {
+/** What the notification text needs from panel/logic.js: the panel's own reading of Slack text. */
+export type TextLogic = {
+  indexTeam(team: { users: SlackUser[]; convs: Conv[]; selfId: string }): unknown
+  parse(text: string, ctx: unknown): { t: string; v?: string; lines?: unknown[][] }[]
+  plain(nodes: unknown[]): string
+}
+
+let logicLoad: Promise<TextLogic | null> | null = null
+/** The panel's text helpers, loaded once; null if they cannot load (then a simpler reading is used). */
+export const loadTextLogic = (): Promise<TextLogic | null> =>
+  (logicLoad ??= import('../panel/logic.js').then((m) => m as unknown as TextLogic).catch(() => null))
+
+/** Slack text as readable plain text, the way the panel shows it: names for mentions and
+ *  channels, no mrkdwn markers, :emoji: as emoji. Without the panel's helpers: names, no markers. */
+export function readable(text: string, team: { users: SlackUser[]; convs: Conv[]; selfId: string }, logic: TextLogic | null): string {
+  if (logic) {
+    try {
+      const ctx = logic.indexTeam(team)
+      const lines: string[] = []
+      for (const b of logic.parse(text, ctx)) {
+        if (b.t === 'pre') lines.push(b.v ?? '')
+        else for (const l of b.lines ?? []) lines.push(logic.plain(l))
+      }
+      return lines.join(' ').replace(/\s+/g, ' ').trim()
+    } catch {}
+  }
+  const users = new Map(team.users.map((u) => [u.id, u]))
+  const convs = new Map(team.convs.map((c) => [c.id, c]))
   return text
+    .replace(/```/g, ' ')
+    .replace(/<#([A-Z0-9]+)(?:\|([^>]*))?>/g, (_, id, label) => '#' + (convs.get(id)?.name || label || id))
     .replace(/<@([A-Z0-9]+)(?:\|[^>]*)?>/g, (_, id) => '@' + (users.get(id)?.label ?? id))
-    .replace(/<#[A-Z0-9]+\|([^>]*)>/g, '#$1')
     .replace(/<!(here|channel|everyone)[^>]*>/g, '@$1')
     .replace(/<([^|>]+)\|([^>]+)>/g, '$2')
     .replace(/<([^>]+)>/g, '$1')
+    .replace(/(^|[\s(])[*_~`]+(?=\S)/g, '$1')
+    .replace(/(\S)[*_~`]+(?=[\s.,!?:;)]|$)/g, '$1')
     .replace(/&lt;/g, '<')
     .replace(/&gt;/g, '>')
     .replace(/&amp;/g, '&')
     .replace(/\s+/g, ' ')
     .trim()
-    .slice(0, 180)
+}
+
+/**
+ * The desktop notification for one new message: who (title), where (subtitle), the text (body),
+ * and the chat it opens. Notifications of one chat replace each other (group).
+ */
+export function noteOf(
+  h: Hit,
+  ws: { teamId: string; name: string },
+  team: { users: SlackUser[]; convs: Conv[]; selfId: string },
+  logic: TextLogic | null
+): Note {
+  const users = new Map(team.users.map((u) => [u.id, u]))
+  const conv = team.convs.find((c) => c.id === h.channel)
+  const kind = conv?.kind ?? h.kind
+  const who = h.user ? users.get(h.user)?.label ?? (h.user === 'USLACKBOT' ? 'Slackbot' : 'Someone') : h.botName ?? 'bot'
+  const where = kind === 'dm' ? 'Direct message' : kind === 'group' ? 'Group DM' : `#${conv?.name || h.channel}`
+  const text = readable(h.text, team, logic)
+  const body = text || (h.file === 'image' ? '🖼 image' : h.file ? '📎 file' : 'New message')
+  const target: NotifyTarget = { teamId: ws.teamId, channel: h.channel, ts: h.ts, threadTs: isReply(h) ? h.threadTs : null }
+  return { title: who, subtitle: `${where} · ${ws.name}${isReply(h) ? ' · thread' : ''}`, body, target, group: `${ws.teamId}:${h.channel}` }
 }
 
 /** search.messages takes dates; after: is read as "after that day", so two days back covers yesterday and today. */
@@ -519,12 +575,25 @@ const isEmoji = (value: unknown): value is string => typeof value === 'string' &
 
 /** Stops the search loop; Orca awaits it before it stops the worker. */
 let stopLoop: (() => void) | null = null
+/** Ends the native notifications still waiting for a click. */
+let stopNotifier: (() => void) | null = null
+/** Tests: notifier options (e.g. no alerter), so a Mac running them shows no real notification. */
+let testNotify: NotifierOptions | null = null
+export function useNotifyOptions(options: NotifierOptions | null): void {
+  testNotify = options
+}
 export function deactivate(): void {
   stopLoop?.()
   stopLoop = null
+  stopNotifier?.()
+  stopNotifier = null
 }
 
 export default function activate(orca: OrcaWorkerApi): void {
+  // A native notification (alerter, on a Mac) opens the chat on a click; else Orca's own is shown.
+  const notifier = createNotifier(orca as unknown as Parameters<typeof createNotifier>[0], 'slack-orca', new URL('../assets/notify.png', import.meta.url), testNotify ?? {})
+  stopNotifier?.()
+  stopNotifier = () => notifier.dispose()
   const teams = new Map<string, TeamData>()
   const loading = new Map<string, Promise<TeamData>>()
   /** Rises on every connect and disconnect of a workspace: a load that started before is dropped. */
@@ -1344,28 +1413,20 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   async function notify(ws: Workspace, alerts: Hit[]): Promise<void> {
     const team = teams.get(ws.teamId)
-    const users = new Map((team?.users ?? []).map((u) => [u.id, u]))
-    const convs = new Map((team?.convs ?? []).map((c) => [c.id, c]))
-    const many = (await list()).length > 1
-    // A burst (a long absence) becomes one notification, not twenty.
-    const shown = alerts.slice(-3)
-    for (const h of shown) {
-      const who = h.user ? users.get(h.user)?.label ?? 'Someone' : h.botName ?? 'bot'
-      const conv = convs.get(h.channel)
-      const where = conv && (conv.kind === 'channel' || conv.kind === 'private') ? ` in #${conv.name}` : ''
-      const title = `${who}${where}${many ? ` · ${ws.name}` : ''}`
-      try {
-        await orca.host.call('notifications.show', { title, body: plainLine(h.text, users) || 'New message' })
-      } catch (error) {
-        orca.log(`notification failed: ${(error as Error).message}`)
-        return
-      }
-    }
+    // People users.info found (other orgs, new joiners) have a name too.
+    const users = [...(team?.users ?? []), ...(seen.get(ws.teamId)?.values() ?? [])]
+    const data = { users, convs: team?.convs ?? [], selfId: team?.selfId ?? '' }
+    const logic = await loadTextLogic()
+    // A burst (a long absence) becomes a few notifications, not twenty: the three newest. Search
+    // answers newest first, so sort before cutting.
+    const shown = [...alerts].sort((x, y) => cmpTs(x.ts, y.ts)).slice(-3)
+    // The count of the rest goes first: the newest message is then the last one shown, so it stays
+    // in its chat's group and is the chat a returning panel opens (without alerter).
     if (alerts.length > shown.length) {
-      await orca.host
-        .call('notifications.show', { title: `Slack${many ? ` · ${ws.name}` : ''}`, body: `${alerts.length - shown.length} more messages for you` })
-        .catch(() => undefined)
+      const home: NotifyTarget = { teamId: ws.teamId, channel: null, ts: null, threadTs: null }
+      await notifier.show({ title: 'Slack', subtitle: ws.name, body: `${alerts.length - shown.length} more messages for you`, target: home, group: `${ws.teamId}:more` })
     }
+    for (const h of shown) await notifier.show(noteOf(h, ws, data, logic))
   }
 
   async function pollAll(): Promise<void> {
@@ -1387,6 +1448,8 @@ export default function activate(orca: OrcaWorkerApi): void {
     clearTimeout(first)
     clearInterval(loop)
   }
+
+  orca.panels.handle('notify.pending', async () => ({ target: notifier.takePending() as NotifyTarget | null }))
 
   orca.panels.handle('conv.focus', async ({ teamId, channel }) => {
     focus = isId(teamId) && isId(channel) ? { teamId, channel, at: Date.now() } : null
