@@ -298,3 +298,10 @@ test('sections: most recent first (newest message seen, else Slack\'s changed ti
   assert.deepEqual(out.channels.map((x) => x.conv.id), ['C2', 'C1', 'C3'])
   assert.deepEqual(out.dms.map((x) => x.conv.id), ['D3', 'D1'])
 })
+
+test('emoji you use most (Slack names)', async () => {
+  const { countEmoji, addUsage, topEmoji } = await import('../panel/logic.js')
+  assert.deepEqual(countEmoji('done :tada: :tada: 🙏 :not-an-emoji: :wave::skin-tone-3:'), { tada: 2, 'wave::skin-tone-3': 1, pray: 1 })
+  const u = addUsage(addUsage({}, { tada: 2, pray: 1 }, 1), { pray: 1, fire: 1 }, 2)
+  assert.deepEqual(topEmoji(u, 2), ['pray', 'tada'])
+})

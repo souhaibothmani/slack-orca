@@ -44,7 +44,10 @@ shows them at once and refreshes from Slack in the background. Disconnecting a w
 them. Profile pictures come from Slack's public CDN, fetched without the token.
 
 The composer: Enter sends, Shift+Enter adds a line. The smile in the format bar opens an emoji
-picker (search, Enter or click puts the emoji where the caret was). Type `@` for people (and `@here`, `@channel`,
+picker (search, Enter or click puts the emoji where the caret was). Both emoji pickers (this one and
+the reaction one) start with **Frequently used**: the five emoji you use most. The first time, the
+plugin reads your own last messages in each workspace (a search for `from:me`, three pages, slowly);
+then every reaction you add and every message you send counts. Kept in the plugin's storage. Type `@` for people (and `@here`, `@channel`,
 `@everyone`) or `#` for channels; arrows and Enter or Tab pick. Mentions go out as real Slack
 mentions, so people get notified. The paperclip attaches files (up to 10, 20 MB each); a pasted
 screenshot becomes an attachment.

@@ -251,6 +251,14 @@ await page.keyboard.press('Enter')
 await page.waitForTimeout(200)
 const lastReact = (await get('__reactions')).at(-1)
 if (lastReact?.name !== 'fire' || !lastReact.on) fail('Enter in emoji search: ' + JSON.stringify(lastReact))
+// The emoji used head the picker, under "Frequently used", the most used first.
+await page.locator('.msg', { hasText: 'Thanks!' }).hover()
+await page.locator('.msg', { hasText: 'Thanks!' }).locator('.actions [aria-label="Add reaction"]').click()
+await page.waitForSelector('.emoji-section >> text=Frequently used')
+const favs = await page.locator('.emoji-pop .emoji-grid .emoji').evaluateAll((els) => els.slice(0, 2).map((e) => e.getAttribute('aria-label')).sort())
+if (favs.join('|') !== 'fire|tada') fail('frequently used: ' + favs.join('|'))
+await snap('5b-emoji-favourites')
+await page.keyboard.press('Escape')
 if (!(await get('__focus')).includes('C2')) fail('open chat not told to the worker')
 
 // Profile card: the author opens it, "Message" opens the DM.
@@ -544,7 +552,8 @@ if ((await focused()) !== 'Search messages') fail('Ctrl+F did not focus the sear
 await page.keyboard.type('cert')
 await page.waitForSelector('.hit')
 // One search per workspace, once: both workspaces' results in one list, newest first.
-const asked = await get('__searches')
+// (The first run's emoji analysis also searches, for "from:me": not counted here.)
+const asked = (await get('__searches')).filter((q) => !q.endsWith(':from:me'))
 if (asked.length !== 2 || !asked.includes('T1:cert') || !asked.includes('T2:cert')) fail('typing did not search each workspace once: ' + JSON.stringify(asked))
 await page.waitForSelector('.hit >> text=side project cert')
 if (!(await page.isVisible('.hit-where >> text=#side-sales · Side Project'))) fail('a hit of the other workspace does not name it')
@@ -595,7 +604,8 @@ await page.evaluate(() => (window.__failSearch = null))
 await page.focus('[aria-label="Search messages"]')
 await page.keyboard.press('Enter')
 await page.waitForTimeout(300)
-if ((await get('__searches')).at(-1) !== 'T2:zzz-nothing' || (await get('__searches')).at(-2) === 'T1:zzz-nothing') fail('retry did not ask only the failed workspace: ' + JSON.stringify((await get('__searches')).slice(-3)))
+const own = (await get('__searches')).filter((q) => !q.endsWith(':from:me'))
+if (own.at(-1) !== 'T2:zzz-nothing' || own.at(-2) === 'T1:zzz-nothing') fail('retry did not ask only the failed workspace: ' + JSON.stringify((await get('__searches')).slice(-3)))
 if (await page.isVisible('text=Slack asks to wait')) fail('the error stays after a good retry')
 
 // From the first workspace, a message of the other one opens there, marked.

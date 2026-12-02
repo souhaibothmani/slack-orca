@@ -2313,3 +2313,12 @@ img.ws-logo {
   justify-content: center;
   color: var(--muted);
 }
+
+/* The emoji picker's sections: your five most used, then every emoji. */
+.emoji-section {
+  grid-column: 1 / -1;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+  padding: 4px 2px 2px;
+}

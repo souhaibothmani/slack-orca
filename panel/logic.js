@@ -170,6 +170,58 @@ export function emoji(name) {
   return tones && Object.hasOwn(tones, tone) ? tones[tone] : char
 }
 
+// ---------- the emoji you use most ----------
+
+const NAME_TOKEN = /:([a-z0-9_+'-]+(?:::skin-tone-[2-6](?:-[2-6])?)?):/g
+let BY_CHAR = null
+/** The Slack name of an emoji typed as a character (the common name first). */
+function nameOfChar(char) {
+  if (!BY_CHAR) {
+    BY_CHAR = new Map()
+    for (const [n, c] of [...Object.entries(EMOJI), ...Object.entries(EMOJI_DATA)]) {
+      if (!BY_CHAR.has(c)) BY_CHAR.set(c, n)
+      const bare = c.replace(/\uFE0F/g, '')
+      if (!BY_CHAR.has(bare)) BY_CHAR.set(bare, n)
+    }
+  }
+  // A skin tone counts as its emoji.
+  const plain = char.replace(/\uFE0F/g, '').replace(/[\u{1F3FB}-\u{1F3FF}]/gu, '')
+  return BY_CHAR.get(char) ?? BY_CHAR.get(char.replace(/\uFE0F/g, '')) ?? BY_CHAR.get(plain) ?? null
+}
+
+/** How many times each emoji is in a text: ":name:" tokens and emoji typed as characters. */
+export function countEmoji(text) {
+  const out = {}
+  const add = (n) => (out[n] = (out[n] ?? 0) + 1)
+  const s = String(text ?? '')
+  for (const m of s.matchAll(NAME_TOKEN)) if (emoji(m[1])) add(m[1])
+  const rest = s.replace(NAME_TOKEN, ' ')
+  if (typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function') {
+    for (const { segment } of new Intl.Segmenter().segment(rest)) {
+      if (!/\p{Extended_Pictographic}/u.test(segment)) continue
+      const n = nameOfChar(segment)
+      if (n) add(n)
+    }
+  }
+  return out
+}
+
+/** Counts added to a usage record ({ name: { n, at } }). */
+export function addUsage(usage, counts, at = Date.now()) {
+  const next = { ...(usage ?? {}) }
+  for (const [k, c] of Object.entries(counts ?? {})) if (c > 0) next[k] = { n: (next[k]?.n ?? 0) + c, at }
+  return next
+}
+
+/** The most used emoji names, most first (the latest used wins a tie). */
+export function topEmoji(usage, n = 5) {
+  return Object.entries(usage ?? {})
+    .filter(([k, v]) => v && v.n > 0 && emoji(k))
+    .sort((a, b) => b[1].n - a[1].n || b[1].at - a[1].at)
+    .slice(0, n)
+    .map(([k]) => k)
+}
+
 /** Names for the reaction picker: the common ones first, then every emoji whose name matches. */
 export function searchEmoji(query, limit = 48) {
   const q = String(query).trim().toLowerCase()

@@ -30,7 +30,10 @@ import {
   suggest,
   toggleReaction,
   groupTitle,
-  userLabel
+  userLabel,
+  addUsage,
+  countEmoji,
+  topEmoji
 } from './logic.js'
 import { appendQuote, buildRich, caretText, caretToEnd, insertChip, insertLink, insertPlain, leaveQuote, serializeRich, toggleCode, toggleQuote, wholeWords } from './rich.js'
 
@@ -209,6 +212,8 @@ const S = {
   emojiQuery: '',
   /** The emoji picker of a message box: { field, at (the caret, as plain positions), query }. */
   emojiInto: null,
+  /** Emoji used, { name: { n, at } }: the most used five head the pickers. */
+  emojiUsage: {},
   /** Files waiting to be sent, per composer: key -> [{ id, file }]. */
   attach: new Map(),
   /** Thumbnail url -> data: URL, 'loading' or 'error'. */
@@ -228,6 +233,79 @@ const S = {
 }
 
 const FAV_KEY = 'favorites'
+const EMOJI_KEY = 'emoji.usage'
+
+// ---------- the emoji you use most ----------
+
+async function loadEmojiUsage() {
+  try {
+    const saved = await orca.storage.get(EMOJI_KEY)
+    if (saved && typeof saved === 'object' && saved.usage) S.emojiUsage = saved.usage
+    return saved && typeof saved === 'object' ? saved : { usage: {}, seeded: [] }
+  } catch {
+    return { usage: {}, seeded: [] }
+  }
+}
+
+/** Usage writes go one after the other, each added to what is stored then (another panel too). */
+let emojiWrites = Promise.resolve()
+function useEmoji(counts, seededTeam = null) {
+  if (!Object.keys(counts).length && !seededTeam) return
+  S.emojiUsage = addUsage(S.emojiUsage, counts)
+  emojiWrites = emojiWrites
+    .then(async () => {
+      const stored = await orca.storage.get(EMOJI_KEY).catch(() => null)
+      const base = stored && typeof stored === 'object' ? stored : { usage: {}, seeded: [] }
+      const next = { usage: addUsage(base.usage, counts), seeded: seededTeam ? [...new Set([...(base.seeded ?? []), seededTeam])] : (base.seeded ?? []) }
+      S.emojiUsage = next.usage
+      await orca.storage.set(EMOJI_KEY, next)
+    })
+    .catch(() => undefined)
+}
+
+/**
+ * First run per workspace: your own recent messages (search "from:me", 3 pages) tell which emoji
+ * you use. Slowly, one ask every few seconds: search shares Slack's limit with the activity poll.
+ */
+let seeding = false
+async function seedEmojiUsage() {
+  if (seeding) return
+  seeding = true
+  try {
+    const saved = await loadEmojiUsage()
+    for (const w of S.workspaces ?? []) {
+      if ((saved.seeded ?? []).includes(w.teamId)) continue
+      const counts = {}
+      for (let page = 1; page <= 3; page++) {
+        await new Promise((r) => setTimeout(r, 4000))
+        const answer = await request('search.run', { teamId: w.teamId, query: 'from:me', page }).catch(() => null)
+        if (!answer) break
+        for (const hit of answer.hits) for (const [k, c] of Object.entries(countEmoji(hit.text))) counts[k] = (counts[k] ?? 0) + c
+        if (page >= answer.pages) break
+      }
+      useEmoji(counts, w.teamId)
+    }
+  } finally {
+    seeding = false
+    render()
+  }
+}
+
+/** The emoji grid of a picker: with no search, "Frequently used" first, then the rest. */
+function emojiGrid(query, names, pick, extra = {}) {
+  const favs = query ? [] : topEmoji(S.emojiUsage, 5)
+  const button = (n) => h('button', { class: 'emoji', 'aria-label': n, 'data-tip': `:${n}:`, ...extra, onclick: () => pick(n) }, emoji(n))
+  if (!favs.length) return h('div', { class: 'emoji-grid' }, names.map(button), names.length ? null : h('span', { class: 'muted' }, 'No emoji.'))
+  const rest = names.filter((n) => !favs.includes(n))
+  return h(
+    'div',
+    { class: 'emoji-grid' },
+    h('div', { class: 'emoji-section' }, 'Frequently used'),
+    favs.map(button),
+    h('div', { class: 'emoji-section' }, 'All'),
+    rest.map(button)
+  )
+}
 
 async function loadFavorites() {
   try {
@@ -816,6 +894,7 @@ async function send() {
         : request('message.send', { teamId, channel, text, ...(threadTs ? { threadTs, broadcast: d.broadcast } : {}) })
     )
     if (!answer) return
+    useEmoji(countEmoji(text))
     // Shown at once: the message Slack answered with, or for files a "Sending…" stand-in.
     const startedAt = Math.floor(Date.now() / 1000)
     const shown = (threadTs ? S.thread : S.conv)?.messages.filter((m) => !m.pending) ?? []
@@ -871,6 +950,7 @@ async function react(m, name) {
   const conv = S.conv
   if (!conv) return
   const on = !m.reactions.find((r) => r.name === name)?.mine
+  if (on) useEmoji({ [name]: 1 })
   const before = m.reactions
   m.reactions = toggleReaction(m.reactions, name, ctx().selfId)
   S.emojiFor = null
@@ -1468,12 +1548,7 @@ function emojiPicker(m) {
         if (best && target) react(target, best)
       }
     }),
-    h(
-      'div',
-      { class: 'emoji-grid' },
-      names.map((n) => h('button', { class: 'emoji', title: `:${n}:`, 'aria-label': n, onclick: () => react(m, n) }, emoji(n))),
-      names.length ? null : h('span', { class: 'muted' }, 'No emoji.')
-    )
+    emojiGrid(q, names, (n) => react(m, n))
   )
 }
 
@@ -2014,12 +2089,7 @@ function emojiIntoPicker(field) {
         if (best) insertEmoji(best)
       }
     }),
-    h(
-      'div',
-      { class: 'emoji-grid' },
-      names.map((n) => h('button', { class: 'emoji', 'aria-label': n, 'data-tip': `:${n}:`, onmousedown: (e) => e.preventDefault(), onclick: () => insertEmoji(n) }, emoji(n))),
-      names.length ? null : h('span', { class: 'muted' }, 'No emoji.')
-    )
+    emojiGrid(S.emojiInto.query.trim(), names, (n) => insertEmoji(n), { onmousedown: (e) => e.preventDefault() })
   )
 }
 
@@ -3244,9 +3314,13 @@ orca.plugin.on('conv.touched', ({ teamId, channel }) => {
 })
 
 render()
-void loadWorkspaces()
+void loadWorkspaces().then(() => void seedEmojiUsage())
 void loadFavorites()
-// Favourites changed in another panel.
+void loadEmojiUsage().then(() => render())
+// Favourites or emoji counts changed in another panel.
 try {
-  orca.storage.onDidChange?.(({ key }) => key === FAV_KEY && void loadFavorites())
+  orca.storage.onDidChange?.(({ key }) => {
+    if (key === FAV_KEY) void loadFavorites()
+    if (key === EMOJI_KEY) void loadEmojiUsage().then(() => render())
+  })
 } catch {}
