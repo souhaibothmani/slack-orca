@@ -1,7 +1,7 @@
 // The plugin's own worker: the only part that talks to Slack (panel frames have no network).
 // Orca starts it on the panel's first plugin.request and transpiles this file when it loads.
 import type { OrcaWorkerApi } from 'orca/worker'
-import type { Activity, ActivityItem, Conv, HistoryPage, NotifyTarget, SearchHit, SlackFile, SlackMessage, SlackPreview, SlackUser, TeamData, ThreadItem, Totals, Workspace } from './protocol'
+import type { Activity, ActivityItem, Conv, HistoryPage, NotifyTarget, SearchHit, SlackCard, SlackFile, SlackImage, SlackMessage, SlackPreview, SlackUser, TeamData, ThreadItem, Totals, Workspace } from './protocol'
 import { createNotifier } from './notify.ts'
 import type { Note, NotifierOptions } from './notify.ts'
 
@@ -182,17 +182,94 @@ function toPreview(a: Raw): SlackPreview | null {
   }
 }
 
+const BAR_COLORS: Record<string, string> = { good: '#2eb67d', warning: '#ecb22e', danger: '#e01e5a' }
+const str = (v: unknown, max: number): string => (typeof v === 'string' ? v.slice(0, max) : '')
+/** A list from Slack's JSON, or none: a malformed field never breaks the whole page. */
+const arr = (v: unknown): Raw[] => (Array.isArray(v) ? v.filter((x) => x && typeof x === 'object') : [])
+
+/** A picture's public https address (no token goes with it), or null. */
+function imageOf(url: unknown, alt: unknown, w: unknown, hgt: unknown): SlackImage | null {
+  if (typeof url !== 'string' || !/^https:\/\//i.test(url)) return null
+  return { url, alt: str(alt, 200), width: Number(w) || 0, height: Number(hgt) || 0 }
+}
+
+/** Text of a block element: mrkdwn or plain_text objects. */
+const blockText = (t: Raw | undefined): string => (t && typeof t.text === 'string' ? t.text : '')
+
+/**
+ * An app's attachment as Slack draws it: bar, pretext, title, text, fields, footer. Blocks inside
+ * it (Linear, Jira…) add their sections, fields and context lines; buttons and menus are left out.
+ */
+export function toCard(a: Raw, images: SlackImage[]): SlackCard | null {
+  const raw = String(a.color ?? '').trim()
+  const hex = raw.replace('#', '')
+  const color = BAR_COLORS[raw] ?? (/^[0-9a-f]{6}$/i.test(hex) ? `#${hex}` : /^[0-9a-f]{3}$/i.test(hex) ? `#${[...hex].map((c) => c + c).join('')}` : null)
+  const texts: string[] = a.text ? [str(a.text, 3000)] : []
+  const fields: SlackCard['fields'] = arr(a.fields).slice(0, 12).map((f) => ({ title: str(f.title, 200), value: str(f.value, 1000), short: Boolean(f.short) }))
+  const footers: string[] = a.footer ? [str(a.footer, 300)] : []
+  let title = str(a.title, 500)
+  for (const b of arr(a.blocks).slice(0, 30)) {
+    if (b.type === 'header' && !title) title = blockText(b.text).slice(0, 500)
+    else if (b.type === 'section') {
+      const t = blockText(b.text)
+      if (t) texts.push(t.slice(0, 3000))
+      for (const f of arr(b.fields).slice(0, 10)) {
+        // "*Priority*\nMedium": a label and its value, as Slack shows them side by side.
+        const v = blockText(f)
+        const m = /^\*([^*\n]{1,80})\*\s*\n([\s\S]*)$/.exec(v)
+        fields.push(m ? { title: m[1], value: m[2].slice(0, 1000), short: true } : { title: '', value: v.slice(0, 1000), short: true })
+      }
+    } else if (b.type === 'context') {
+      const line = arr(b.elements).map((e) => blockText(e)).filter(Boolean).join(' ')
+      if (line) footers.push(line.slice(0, 300))
+    } else if (b.type === 'image') {
+      const img = imageOf(b.image_url, b.alt_text, 0, 0)
+      if (img) images.push(img)
+    }
+  }
+  const img = imageOf(a.image_url, a.title || a.fallback, a.image_width, a.image_height)
+  if (img) images.push(img)
+  const link = typeof a.title_link === 'string' && /^https?:\/\//i.test(a.title_link) ? a.title_link : null
+  // GitHub, Jira…: who it is about, as a bold line above the title.
+  const author = str(a.author_name, 200)
+  const card: SlackCard = { color, pretext: [str(a.pretext, 1000), author ? `*${author}*` : ''].filter(Boolean).join('\n'), title, titleLink: link, text: texts.join('\n'), fields: fields.slice(0, 12), footer: footers.join(' · ') }
+  const empty = !card.pretext && !card.title && !card.text && !card.fields.length && !card.footer
+  // Only a picture (a GIF): the picture is enough. Only a fallback: that text, as before.
+  if (empty && img) return null
+  if (empty) card.text = str(a.fallback, 3000)
+  return card.text || !empty ? card : null
+}
+
 export function toMessage(raw: Raw, selfId: string): SlackMessage {
-  const attachments = (raw.attachments as Raw[]) ?? []
+  const attachments = arr(raw.attachments)
   // A link's card; a shared or forwarded Slack message stays text, whole, as before.
   const isCard = (a: Raw) => Boolean(a.from_url || a.original_url) && !a.is_msg_unfurl && !a.is_share
+  const isShared = (a: Raw) => Boolean(a.is_msg_unfurl || a.is_share)
   const previews = attachments.map((a) => (isCard(a) ? toPreview(a) : null)).filter((p): p is SlackPreview => p !== null)
-  // Bots and integrations often put their content in attachments; show it after the text.
-  const extra = attachments
-    .filter((a) => !isCard(a))
-    .map((a) => [a.pretext, a.title, a.text || a.fallback].filter(Boolean).join('\n'))
-    .filter((t) => t && t !== raw.text)
+  // Bots and integrations often put their content in attachments: `text` keeps it all (copy, quote,
+  // forward, search); the panel draws them as cards and pictures, over `ownText` only.
+  const extraOf = (list: Raw[]) =>
+    list
+      .map((a) => [a.pretext, a.title, a.text || a.fallback].filter(Boolean).join('\n'))
+      .filter((t) => t && t !== raw.text)
+  const extra = extraOf(attachments.filter((a) => !isCard(a)))
+  const sharedExtra = extraOf(attachments.filter((a) => !isCard(a) && isShared(a)))
+  // Pictures in the message's own blocks (a GIF from Slack's picker), then the apps' attachments.
+  const images: SlackImage[] = []
+  for (const b of arr(raw.blocks).slice(0, 30)) {
+    const img = b.type === 'image' ? imageOf(b.image_url, b.alt_text || blockText(b.title), b.image_width, b.image_height) : null
+    if (img) images.push(img)
+  }
+  const appAttachments = attachments.filter((a) => !isCard(a) && !isShared(a))
+  const cards = appAttachments
+    .slice(0, 6)
+    .map((a) => toCard(a, images))
+    .filter((c): c is SlackCard => c !== null)
+    // An attachment that only repeats the message's text adds nothing.
+    .filter((c) => !(c.text === raw.text && !c.title && !c.fields.length && !c.pretext))
   const text = [raw.text ?? '', ...extra].filter(Boolean).join('\n')
+  // Past 6 cards, the rest stay as text, as before.
+  const ownText = [raw.text ?? '', ...sharedExtra, ...extraOf(appAttachments.slice(6))].filter(Boolean).join('\n')
   const user = raw.user ? String(raw.user) : null
   return {
     ts: String(raw.ts),
@@ -221,6 +298,9 @@ export function toMessage(raw: Raw, selfId: string): SlackMessage {
       }
     }),
     previews: previews.slice(0, 4),
+    ...(cards.length ? { cards } : {}),
+    ...(images.length ? { images: images.slice(0, 4) } : {}),
+    ...(cards.length || images.length ? { ownText } : {}),
     reactions: ((raw.reactions as Raw[]) ?? []).map((r) => ({
       name: String(r.name),
       count: Number(r.count ?? 0),
@@ -501,12 +581,19 @@ export function fitPage(messages: SlackMessage[], keepFirst = false): SlackMessa
   if (size <= PAGE_MAX_BYTES) return messages
   const out = messages.map((m) => ({ ...m }))
   while (size > PAGE_MAX_BYTES) {
-    const longest = out.reduce((a, b) => (b.text.length > a.text.length ? b : a))
-    if (longest.text.length <= SHORT_TEXT) break
-    const before = utf8.encode(longest.text).length
-    longest.text = longest.text.slice(0, SHORT_TEXT) + '…'
+    const weight = (m: SlackMessage) => m.text.length + (m.ownText?.length ?? 0) + JSON.stringify(m.cards ?? []).length
+    const longest = out.reduce((a, b) => (weight(b) > weight(a) ? b : a))
+    if (weight(longest) <= SHORT_TEXT) break
+    const before = utf8.encode(JSON.stringify(longest)).length
+    longest.text = longest.text.length > SHORT_TEXT ? longest.text.slice(0, SHORT_TEXT) + '…' : longest.text
+    // What the panel draws is cut too: the cards give way to the (cut) text.
+    if (longest.ownText !== undefined) longest.ownText = longest.cards?.length ? longest.text : longest.ownText.slice(0, SHORT_TEXT)
+    delete longest.cards
     longest.truncated = true
-    size -= before - utf8.encode(longest.text).length
+    const saved = before - utf8.encode(JSON.stringify(longest)).length
+    size -= saved
+    // Nothing left to cut in the heaviest one: the oldest messages go instead (below).
+    if (saved <= 0) break
   }
   // Still too big (many medium messages): leave out the oldest ones. A chat loads them again with
   // "Load older"; a thread keeps its parent (`keepFirst`).
@@ -1546,12 +1633,36 @@ export default function activate(orca: OrcaWorkerApi): void {
     return { ok: true as const }
   })
 
+  /**
+   * Slack's public API has no read mark for threads. Slack's own apps use subscriptions.thread.mark;
+   * it is tried once per workspace with this token, and left alone after a refusal (logged once).
+   */
+  const threadMarkRefused = new Set<string>()
+  const THREAD_MARK_REFUSALS = new Set(['unknown_method', 'not_allowed_token_type', 'missing_scope', 'method_deprecated', 'invalid_auth', 'not_authed', 'token_revoked', 'no_permission', 'not_permitted'])
+  async function markThreadInSlack(teamId: string, key: string, channel: string, threadTs: string, ts: string): Promise<void> {
+    if (threadMarkRefused.has(teamId)) return
+    try {
+      await slack(key, 'subscriptions.thread.mark', { channel, thread_ts: threadTs, ts, read: 1 })
+    } catch (error) {
+      const code = String((error as Fail).slack ?? (error as Fail).code)
+      // Only "this method is not for this token" stops it; Slack being busy, or one bad thread, does not.
+      if (!THREAD_MARK_REFUSALS.has(code)) {
+        // Busy or offline is no news; anything else is logged.
+        if (code !== 'rate_limited' && code !== 'ratelimited' && code !== 'unavailable') orca.log(`subscriptions.thread.mark ${channel}: ${code}`)
+        return
+      }
+      threadMarkRefused.add(teamId)
+      orca.log(`threads are marked read in the plugin only (${teamId}): Slack answered ${code}`)
+    }
+  }
+
   orca.panels.handle('thread.read', async ({ teamId, channel, threadTs, ts }) => {
     if (!isId(teamId) || !isId(channel) || !isTs(threadTs) || !isTs(ts)) throw fail('invalid_params', 'Unknown thread.')
-    await token(teamId)
+    const key = await token(teamId)
+    void markThreadInSlack(teamId, key, channel, threadTs, ts)
     const state = await getState(teamId)
-    const key = `${channel}:${threadTs}`
-    state.threadSeen[key] = maxTs(state.threadSeen[key], ts)
+    const seenKey = `${channel}:${threadTs}`
+    state.threadSeen[seenKey] = maxTs(state.threadSeen[seenKey], ts)
     await saveState(teamId)
     await publish(teamId, activities.get(teamId)?.error ?? null)
     return { ok: true as const }
@@ -1681,6 +1792,9 @@ export default function activate(orca: OrcaWorkerApi): void {
       if (part === 'threads') state.threadSeen[`${item.channel}:${item.threadTs}`] = maxTs(state.threadSeen[`${item.channel}:${item.threadTs}`], item.latestTs)
       else state.seen[item.channel] = maxTs(state.seen[item.channel], item.latestTs)
     }
+    if (part === 'threads') void (async () => {
+      for (const item of items.slice(0, 25)) if (item.threadTs) await markThreadInSlack(teamId, key, item.channel, item.threadTs, item.latestTs)
+    })()
     await saveState(teamId)
     await publish(teamId, activities.get(teamId)?.error ?? null)
     // Read in Slack too, in the background: the panel need not wait for up to 40 calls.

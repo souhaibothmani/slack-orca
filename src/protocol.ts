@@ -166,6 +166,22 @@ export type SlackFile = {
 }
 
 /** A link preview Slack made (an "unfurl"), shown as a card. */
+/** A bot's or app's attachment (Linear, GitHub…), drawn as Slack does: a coloured bar, title, fields. */
+export type SlackCard = {
+  /** The bar's colour, '#rrggbb', or null for the default grey. */
+  color: string | null
+  pretext: string
+  title: string
+  titleLink: string | null
+  /** Slack text (mrkdwn): mentions, links, styles. */
+  text: string
+  fields: { title: string; value: string; short: boolean }[]
+  footer: string
+}
+
+/** A picture put straight in a message (a GIF from the picker, a bot's image): public, no token. */
+export type SlackImage = { url: string; alt: string; width: number; height: number }
+
 export type SlackPreview = {
   url: string
   title: string
@@ -236,6 +252,12 @@ export type SlackMessage = {
   previews?: SlackPreview[]
   /** A thread reply also sent to the channel ("replied to a thread"): the thread's first message, cut. */
   root?: { user: string | null; text: string } | null
+  /** Bot and app attachments as cards (at most 6). */
+  cards?: SlackCard[]
+  /** GIFs and images put in the message (at most 4). */
+  images?: SlackImage[]
+  /** With cards or images: the text drawn above them (`text` also holds the cards' words). */
+  ownText?: string
 }
 
 /** One message found by search. */

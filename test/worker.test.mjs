@@ -1004,6 +1004,12 @@ test('fitPage: a page too big for one answer cuts the longest texts and marks th
   assert.ok(Buffer.byteLength(JSON.stringify(fit)) <= 900_000)
   assert.ok(fit.some((x) => x.truncated && x.text.endsWith('…')))
   assert.equal(page[0].truncated, undefined, 'the input is not changed')
+  // Apps' messages: what the panel draws (ownText, cards) is cut too, and the loop always ends.
+  const card = { color: null, pretext: '', title: 't', titleLink: null, text: 'c'.repeat(30_000), fields: [], footer: '' }
+  const apps = Array.from({ length: 30 }, (_, i) => ({ ...m(`${i}.0`, 'w'.repeat(3_000)), ownText: 'o'.repeat(3_000), cards: [card] }))
+  const fitApps = fitPage(apps)
+  assert.ok(Buffer.byteLength(JSON.stringify(fitApps)) <= 900_000)
+  assert.ok(fitApps.some((x) => x.truncated && !x.cards && x.ownText === x.text))
 })
 
 test('fitPage: many medium messages leave out the oldest; a thread keeps its parent', () => {
@@ -1109,6 +1115,32 @@ test('audio clips: download address, transcript preview; previews as cards; vtt 
   assert.deepEqual([bc.threadTs, bc.root.user, bc.root.text.length], ['1.000001', 'U3', 500])
   assert.equal(toMessage({ ts: '3.000002', user: 'U2', text: 'done', subtype: 'thread_broadcast', thread_ts: '1.000001' }, 'U1').root, null)
   assert.equal('root' in shared, false)
+  // An app's attachment with blocks (as Linear sends it): a card with bar, title link, fields, footer;
+  // the message keeps all the words in `text` and draws only its own above the card.
+  const lin = toMessage({ ts: '2.000002', bot_id: 'B1', text: '', attachments: [{
+    color: '5e6ad2', fallback: 'WEB-26 Renew', title: 'WEB-26 Renew', title_link: 'https://tracker.example/WEB-26',
+    pretext: '*Sam* changed status to *Done*',
+    blocks: [
+      { type: 'section', fields: [{ type: 'mrkdwn', text: '*Priority*\nMedium' }, { type: 'mrkdwn', text: '*Assignee*\nSam' }] },
+      { type: 'context', elements: [{ type: 'mrkdwn', text: 'Web | Today 13:20' }] },
+      { type: 'actions', elements: [{ type: 'button', text: { type: 'plain_text', text: 'Subscribe' } }] }
+    ]
+  }, { color: 'good', text: 'plain', title_link: 'javascript:alert(1)', title: 'x' }] }, 'U1')
+  assert.deepEqual(lin.cards[0], { color: '#5e6ad2', pretext: '*Sam* changed status to *Done*', title: 'WEB-26 Renew', titleLink: 'https://tracker.example/WEB-26', text: '', fields: [{ title: 'Priority', value: 'Medium', short: true }, { title: 'Assignee', value: 'Sam', short: true }], footer: 'Web | Today 13:20' })
+  assert.deepEqual([lin.cards[1].color, lin.cards[1].titleLink], ['#2eb67d', null], 'named colours; only http(s) title links')
+  assert.ok(lin.text.includes('WEB-26 Renew') && lin.ownText === '', 'text keeps the words for copy and search; nothing drawn twice')
+  // A GIF from the picker (an image block) is a picture; a picture-only attachment adds no card.
+  const gif = toMessage({ ts: '2.000003', user: 'U2', text: 'lunch?', blocks: [{ type: 'rich_text' }, { type: 'image', image_url: 'https://media1.giphy.com/media/abc/giphy.gif', alt_text: 'hungry', image_width: 480, image_height: 270 }], attachments: [{ image_url: 'https://media2.giphy.com/media/def/giphy.gif', fallback: 'shared a GIF' }, { image_url: 'http://insecure.example/x.gif' }] }, 'U1')
+  assert.deepEqual(gif.images.map((i) => i.url), ['https://media1.giphy.com/media/abc/giphy.gif', 'https://media2.giphy.com/media/def/giphy.gif'])
+  assert.deepEqual([gif.cards, gif.ownText], [undefined, 'lunch?'])
+  // Malformed lists never break a page; short hex colours; the author shows as a bold line.
+  const odd = toMessage({ ts: '2.5', bot_id: 'B', text: '', attachments: [{ color: 'fff', author_name: 'octo', title: 't', fields: 'nope', blocks: [null, { type: 'section', fields: {} }] }] }, 'U1')
+  assert.deepEqual([odd.cards[0].color, odd.cards[0].pretext, odd.cards[0].fields], ['#ffffff', '*octo*', []])
+  // Past 6 cards, the rest stay text.
+  const many = toMessage({ ts: '2.6', bot_id: 'B', text: '', attachments: Array.from({ length: 8 }, (_, i) => ({ title: `card ${i}` })) }, 'U1')
+  assert.deepEqual([many.cards.length, many.ownText], [6, 'card 6\ncard 7'])
+  // A plain message has none of these fields.
+  assert.equal('cards' in toMessage({ ts: '2.4', user: 'U2', text: 'hi' }, 'U1'), false)
   // A cue whose text is a number is kept.
   assert.equal(vttText('WEBVTT\n\n1\n00:00:00.000 --> 00:00:01.000\n11\n\n2\n00:00:01.000 --> 00:00:02.000\nleads'), '11 leads')
   assert.equal(vttText('WEBVTT\n\n1\n00:00:00.000 --> 00:00:02.000\nciao a tutti\n\n2\n00:00:02.000 --> 00:00:04.000\n<v Speaker>come va</v>'), 'ciao a tutti come va')

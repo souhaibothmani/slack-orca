@@ -471,7 +471,10 @@ function sendFocus() {
 
 function go(nav) {
   if (nav.team !== S.nav.team || nav.channel !== S.nav.channel || nav.screen !== S.nav.screen || nav.thread !== S.nav.thread) {
-    if (nav.team !== S.nav.team || nav.channel !== S.nav.channel) askedImgs.clear()
+    if (nav.team !== S.nav.team || nav.channel !== S.nav.channel) {
+      askedImgs.clear()
+      reaskedImgs.clear()
+    }
     // The controls leave the screen: so does the sound, also a clip still downloading.
     wantedAudio = null
     audioEl.pause()
@@ -1466,6 +1469,13 @@ function copyLink(url, anchor) {
   showFlash(anchor, copyText(url) ? 'Copied' : 'Copy failed')
 }
 
+/** Threads, with a red dot when threads you are in have new replies (as Slack's bold "Threads"). */
+function threadsButton() {
+  const n = S.activity.get(S.nav.team)?.threads?.length ?? 0
+  const label = n ? `Threads (${n} with new replies)` : 'Threads'
+  return h('button', { class: 'icon-btn has-dot', title: label, 'aria-label': label, onclick: () => void openThreads() }, icon('thread'), n ? h('span', { class: 'btn-dot' }) : null)
+}
+
 function iconButton(name, label, onclick, opts = {}) {
   return h('button', { class: `icon-btn${opts.cls ? ' ' + opts.cls : ''}`, title: label, 'aria-label': label, disabled: opts.disabled, onclick }, icon(name, opts.spin ? 'spin' : ''))
 }
@@ -1563,7 +1573,12 @@ function inlineNodes(nodes) {
 }
 
 function textOf(m) {
-  const blocks = parse(m.text, ctx())
+  return richText(m.ownText ?? m.text)
+}
+
+/** Slack text (mrkdwn) as paragraphs, quotes and code blocks. */
+function richText(text) {
+  const blocks = parse(text, ctx())
   return blocks.map((b) => {
     if (b.t === 'pre') return h('pre', {}, b.v)
     const lines = b.lines.flatMap((line, i) => (i ? [h('br'), ...inlineNodes(line)] : inlineNodes(line)))
@@ -1876,6 +1891,11 @@ function audioPlayer(f) {
 
 // ---------- link previews (YouTube, articles): cards; a video opens in the browser ----------
 
+/** Picture addresses that failed: never asked again in this panel (the next copy is tried). */
+const failedImgs = new Set()
+/** Pictures asked a second time on this screen (pushed out of the cache once): no third time by itself. */
+const reaskedImgs = new Set()
+
 function loadPreviewImg(url) {
   if (S.previewImgs.has(url) || askedImgs.has(url)) return
   askedImgs.add(url)
@@ -1885,6 +1905,89 @@ function loadPreviewImg(url) {
     .then((a) => S.previewImgs.set(url, a.dataUrl))
     .catch(() => S.previewImgs.set(url, 'error'))
     .finally(() => render())
+}
+
+/** An app's attachment (Linear, GitHub…) as in Slack: coloured bar, title link, text, fields side by side, footer. */
+function appCard(card) {
+  return h(
+    'div',
+    { class: 'appcard', style: card.color ? `border-left-color:${card.color}` : '' },
+    card.pretext ? h('div', { class: 'appcard-pre' }, richText(card.pretext)) : null,
+    card.title
+      ? card.titleLink
+        ? h('button', { class: 'appcard-title link', title: card.titleLink, onclick: () => open(card.titleLink) }, preview(card.title, ctx(), 300))
+        : h('div', { class: 'appcard-title' }, preview(card.title, ctx(), 300))
+      : null,
+    card.text ? h('div', { class: 'appcard-text' }, richText(card.text)) : null,
+    card.fields.length
+      ? h(
+          'div',
+          { class: 'appcard-fields' },
+          card.fields.map((f) =>
+            h('div', { class: `appcard-field${f.short ? '' : ' long'}` }, f.title ? h('span', { class: 'appcard-label' }, preview(f.title, ctx(), 80)) : null, h('span', { class: 'appcard-value' }, richText(f.value)))
+          )
+        )
+      : null,
+    card.footer ? h('div', { class: 'appcard-foot' }, richText(card.footer)) : null
+  )
+}
+
+/**
+ * A GIF or picture put in the message: fetched by the worker (public, no token). Giphy's smaller
+ * copy (200 px high) is asked first: the full GIF is often over the size a panel answer may carry.
+ */
+function inlineImage(img, key) {
+  const giphy = /^https:\/\/(media\d*|i)\.giphy\.com\/media\/.*\/giphy\.gif(\?|$)/.test(img.url)
+  const tries = giphy ? ['200.gif', '100.gif'].map((n) => img.url.replace(/\/giphy\.gif(\?|$)/, `/${n}$1`)).concat(img.url) : [img.url]
+  const ok = (v) => v && v !== 'loading' && v !== 'error'
+  for (const u of tries) if (S.previewImgs.get(u) === 'error') failedImgs.add(u)
+  // A copy already here; else the first not known to fail (the next is asked only once it failed).
+  let src = tries.map((u) => S.previewImgs.get(u)).find(ok)
+  if (!src) {
+    const url = tries.find((u) => !failedImgs.has(u))
+    if (!url) src = 'error'
+    else {
+      src = S.previewImgs.get(url)
+      if (src === undefined) {
+        // Pushed out of the small cache: asked again once on this screen; after that, on a click
+        // only (a chat with many GIFs must not ask in a loop).
+        if (!askedImgs.has(url) || !reaskedImgs.has(url)) {
+          if (askedImgs.has(url)) reaskedImgs.add(url)
+          askedImgs.delete(url)
+          loadPreviewImg(url)
+          src = 'loading'
+        } else src = 'later'
+      }
+    }
+  }
+  const ready = ok(src)
+  const ratio = img.width && img.height ? `aspect-ratio:${img.width} / ${img.height}` : ''
+  return h(
+    'button',
+    {
+      class: 'gif',
+      key,
+      style: ratio,
+      'aria-label': src === 'later' ? `Show ${img.alt || 'picture'}` : `Open ${img.alt || 'picture'}`,
+      'aria-disabled': ready || src === 'later' ? undefined : 'true',
+      title: img.alt,
+      onclick: () => {
+        if (ready) return openPicture(src, img.alt || 'Picture', key)
+        if (src !== 'later') return
+        const url = tries.find((u) => !failedImgs.has(u))
+        askedImgs.delete(url)
+        loadPreviewImg(url)
+        render()
+      }
+    },
+    ready ? h('img', { src, alt: img.alt }) : h('span', { class: 'muted' }, src === 'error' ? (img.alt || 'Picture') + ' (not available)' : src === 'later' ? (giphy || /\.gif(\?|$)/i.test(img.url) ? 'Show GIF' : 'Show picture') : 'Loading…')
+  )
+}
+
+function openPicture(src, name, opener) {
+  S.lightbox = { local: src, video: false, name, opener }
+  render()
+  root.querySelector('[data-k="lightbox-close"]')?.focus()
 }
 
 function previewCard(p) {
@@ -2034,6 +2137,8 @@ function message(m, prev, { inThread = false } = {}) {
             m.edited ? h('span', { class: 'edited' }, ' (edited)') : null,
             m.truncated ? h('span', { class: 'edited' }, ' (shortened here: open in Slack for all of it)') : null
           ),
+      m.cards?.length ? h('div', { class: 'cards' }, m.cards.map(appCard)) : null,
+      m.images?.length ? h('div', { class: 'gifs' }, m.images.map((img, i) => inlineImage(img, `img-${m.ts}-${i}`))) : null,
       files(m),
       m.previews?.length ? h('div', { class: 'previews' }, m.previews.map(previewCard)) : null,
       reactions(m),
@@ -2761,7 +2866,7 @@ function homeScreen() {
     ),
     h('div', { class: 'spacer' }),
     iconButton('search', `Search messages (${MOD}+F)`, openSearch),
-    iconButton('thread', 'Threads', () => void openThreads()),
+    threadsButton(),
     iconButton('compose', 'New message', () => root.querySelector('[data-k="filter"]')?.focus()),
     iconButton('refresh', 'Refresh', () => (loadTeam(true), loadActivity(S.nav.team)), { disabled: busy(), spin: busy() }),
     wsMenu()
@@ -2800,8 +2905,22 @@ function homeScreen() {
   const a = S.activity.get(S.nav.team)
   const readButton = (part) => h('button', { class: 'read-all', title: 'Mark all as read', onclick: () => readAll(part) }, icon('checks'), 'Mark as read')
   const fresh = newConvs()
-  if (fresh.length) body.push(h('div', { class: 'section hot with-action' }, h('span', { class: 'grow' }, 'New'), readButton('convs')), fresh.map(activityRow))
-  if (a?.threads.length) body.push(h('div', { class: 'section with-action' }, h('span', { class: 'grow' }, 'Thread'), readButton('threads')), a.threads.map(activityRow))
+  // New and Thread fold away too, as Channels does; folded, the head keeps the count.
+  const foldHead = (key, label, count, part, hot) =>
+    h(
+      'div',
+      { class: `section with-action${hot ? ' hot' : ''}` },
+      h(
+        'button',
+        { class: `fold-inline${isFolded(key) ? ' folded' : ''}`, 'aria-expanded': String(!isFolded(key)), onclick: () => fold(key) },
+        h('span', { class: 'caret' }, icon('right')),
+        h('span', {}, label),
+        isFolded(key) ? h('span', { class: 'section-count' }, String(count)) : null
+      ),
+      readButton(part)
+    )
+  if (fresh.length) body.push(foldHead('new', 'New', fresh.length, 'convs', true), isFolded('new') ? null : fresh.map(activityRow))
+  if (a?.threads.length) body.push(foldHead('thread', 'Thread', a.threads.length, 'threads', false), isFolded('thread') ? null : a.threads.map(activityRow))
   // Favourites leave their own section and stay on top, as Slack's starred ones.
   const favs = new Set(favoritesOf(S.nav.team))
   const starred = [...channels, ...dms].filter((x) => favs.has(x.conv.id))

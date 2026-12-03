@@ -16,9 +16,11 @@ Slack in Orca's right sidebar, as yourself. Two screens:
      the bottom, gets no badge and leaves **New**; a message with @you still shows (@here and
      @channel do not), and so do threads you are in. Kept in the plugin, per workspace: Slack's own mute list is not in its public API,
      so a channel muted in Slack is not muted here (and the other way round).
-   - **Mark as read** on New and Thread clears them (New also in Slack).
+   - **Mark as read** on New and Thread clears them (New also in Slack). A click on New or Thread folds
+     it away, as Channels does; folded, it shows its count.
    - **Search channels and people** finds conversations, and people you have no DM with yet (**People**).
-   - **Threads** (the speech bubble at the top): every thread you are in, newest reply first, read
+   - **Threads** (the speech bubble at the top, with a red dot when threads you are in have new
+     replies): every thread you are in, newest reply first, read
      or not, as Slack's own Threads view: where it is, who started it, the repliers and the count;
      threads with new replies are marked. A click opens the thread. Slack's public API has no list
      of your threads, so the plugin finds your **recent** ones: from your newest 50 messages and 30
@@ -61,7 +63,9 @@ and, with `reactions:read`, every reaction you gave on your newest 1,000 reacted
 then every reaction you add and every message you send counts. Kept in the plugin's storage. Type `@` for people (and `@here`, `@channel`,
 `@everyone`) or `#` for channels; arrows and Enter or Tab pick. Mentions go out as real Slack
 mentions, so people get notified. The paperclip attaches files (up to 10, 20 MB each); a pasted
-screenshot becomes an attachment. In the box, pictures and videos show as small squares (a click
+screenshot becomes an attachment. Messages from apps (Linear, GitHub…) show as Slack draws them:
+a coloured bar, the title as a link, fields side by side and the footer (buttons stay in Slack).
+GIFs from Slack's picker play in the message (Giphy's smaller copy). In the box, pictures and videos show as small squares (a click
 opens them big) and other files as cards with their type and size; hover one for its ✕.
 
 ## How new messages are found
@@ -76,6 +80,9 @@ except for the chat open in a visible panel (see **Notifications**).
 Limits of this way:
 - Up to about 20–30 s late, and only messages of the last two days.
 - **Thread** knows you are in a thread only from your own replies of those two days (or a mention).
+- Reading a thread here marks it read in the plugin. Slack's public API has no read mark for
+  threads: the plugin tries the one Slack's own apps use (`subscriptions.thread.mark`); if Slack
+  refuses it for this token, Slack's own apps keep the thread unread (the plugin logs it once).
 - "Open in a visible panel" means the panel is shown in Orca, even when Orca is behind another
   app. That chat gets no desktop notification (for up to 10 minutes) and its new messages count as
   read, also in Slack.

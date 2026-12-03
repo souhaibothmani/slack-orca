@@ -52,6 +52,8 @@ await page.waitForSelector('text=Channels')
 await page.goto(url)
 await page.waitForSelector('text=New')
 await snap('1-home')
+// A thread you are in has new replies: the Threads button carries a red dot.
+if (!(await page.isVisible('[aria-label^="Threads ("] .btn-dot'))) fail('no dot on Threads with new replies')
 const news = await page.locator('.activity .activity-title').allTextContents()
 if (news.length !== 4 || !news[0].startsWith('#web-dev') || !news[3].startsWith('Thread in #web-dev')) fail('activity rows: ' + JSON.stringify(news))
 if (!(await page.isVisible('.ws-btn .dot'))) fail('no dot for news in the other workspace')
@@ -59,6 +61,17 @@ if (await page.isVisible('text=Old Person')) fail('DM with a deleted person is l
 if (!(await page.isVisible('.row.unread >> text=general'))) fail('unread channel not bold')
 const order = await page.locator('.section.fold:has-text("Channels") ~ .row-wrap .name').allTextContents()
 if (order.slice(0, 2).join('|') !== 'web-dev|general') fail('channels not most recent first: ' + order.join('|'))
+
+// New and Thread fold away like Channels: folded, the head keeps the count; open again shows the rows.
+await page.click('.fold-inline:has-text("Thread")')
+if (await page.isVisible('.activity >> text=Thread in #web-dev')) fail('folded Thread still shows its rows')
+if (!(await page.isVisible('.fold-inline.folded:has-text("Thread") .section-count'))) fail('folded Thread has no count')
+await page.click('.fold-inline:has-text("New")')
+if (await page.isVisible('.activity >> text=Pat Smith: Thanks!')) fail('folded New still shows its rows')
+await snap('1c-folded-new')
+await page.click('.fold-inline:has-text("New")')
+await page.click('.fold-inline:has-text("Thread")')
+await page.waitForSelector('.activity >> text=Pat Smith: Thanks!')
 
 // "Mark as read" clears Thread at once.
 await page.click('.section:has-text("Thread") .read-all')
@@ -720,8 +733,8 @@ if ((await get('__muted')).join('|') !== 'T1:true|T1:false') fail('ws.mute calls
 await page.keyboard.press('Escape').catch(() => undefined)
 
 // Threads: the button on the home lists the threads you are in; one opens its thread.
-await page.waitForSelector('[aria-label="Threads"]')
-await page.click('[aria-label="Threads"]')
+await page.waitForSelector('[aria-label^="Threads"]')
+await page.click('[aria-label^="Threads"]')
 await page.waitForSelector('.thread-item >> text=#web-dev')
 if (!(await page.isVisible('.thread-item >> text=2 replies'))) fail('thread row has no reply count')
 await snap('13-threads')
@@ -729,7 +742,30 @@ await page.click('.thread-item')
 await page.waitForSelector('.head >> text=Thread')
 await page.click('.head .back')
 await page.click('.head .back')
-await page.waitForSelector('[aria-label="Threads"]')
+await page.waitForSelector('[aria-label^="Threads"]')
+
+// An app's attachments are cards (bar, title link, fields side by side); a GIF is a picture.
+await page.evaluate(() => window.orca.__emit('notify.open', { target: { teamId: 'T1', channel: 'C1', ts: null, threadTs: null } }))
+await page.waitForSelector('.appcard-title >> text=WEB-26 Renew the certificate')
+const fieldsRow = await page.locator('.appcard').nth(1).locator('.appcard-field').evaluateAll((els) => els.map((e) => Math.round(e.getBoundingClientRect().top)))
+if (new Set(fieldsRow).size > 2) fail('short fields not side by side: ' + fieldsRow.join(','))
+if ((await page.locator('.appcard').first().evaluate((e) => getComputedStyle(e).borderLeftColor)) !== 'rgb(94, 106, 210)') fail('card bar colour')
+if (await page.isVisible('.msg .text >> text=Sam changed issue status to Done')) fail('the card text shows twice')
+await page.waitForSelector('.gif img')
+await snap('14-app-cards')
+await page.click('.gif')
+await page.waitForSelector('.lightbox img.lightbox-img')
+await page.keyboard.press('Escape')
+await page.waitForSelector('.lightbox', { state: 'detached' })
+
+// 70 GIFs on one screen (more than the 60-picture cache): the asks stop, they never loop.
+await page.evaluate(() => window.orca.__emit('notify.open', { target: { teamId: 'T1', channel: 'G1', ts: null, threadTs: null } }))
+await page.waitForSelector('.gif >> text=gif 69', { state: 'attached' }).catch(() => page.waitForSelector('.msg >> text=gif 69'))
+await page.waitForTimeout(1500)
+const asks1 = await page.evaluate(() => window.__imageAsks || 0)
+await page.waitForTimeout(1500)
+const asks2 = await page.evaluate(() => window.__imageAsks || 0)
+if (asks2 !== asks1 || asks1 > 200) fail(`picture asks keep going: ${asks1} then ${asks2}`)
 
 console.log('sent:', JSON.stringify(await get('__sent')))
 console.log('errors', JSON.stringify(errors))
