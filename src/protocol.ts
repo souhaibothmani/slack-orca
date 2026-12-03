@@ -68,7 +68,7 @@ declare module 'orca' {
     'upload.chunk': { input: { uploadId: string; index: number; data: string }; output: { ok: true } }
     /** Sends the uploaded files to a conversation or thread, with `text` (Slack-encoded) as comment. */
     'upload.send': {
-      input: { teamId: string; channel: string; threadTs?: string; text?: string; files: { uploadId: string; name: string; size: number }[] }
+      input: { teamId: string; channel: string; threadTs?: string; text?: string; files: { uploadId: string; name: string; size: number }[]; broadcast?: boolean }
       output: { ok: true }
     }
     /** The chat a notification left for a panel that comes back (Orca's own notification: no click), once. */

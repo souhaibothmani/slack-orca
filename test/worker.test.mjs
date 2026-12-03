@@ -106,6 +106,7 @@ function fakeSlack() {
       return json({ ok: true })
     }
     if (method === 'chat.delete') return json({ ok: true })
+    if (method === 'files.info') return json({ ok: true, file: { id: params.file, permalink: `https://acme.slack.com/files/U1/${params.file}/shot.png` } })
     return json({ ok: false, error: 'unknown_method' })
   }
 }
@@ -1178,4 +1179,25 @@ test('a muted workspace shows no notification and counts nothing in the status b
   assert.equal(callsOf('statusBar.update').at(-1).text, '# 1', 'unmuted: counted again')
   assert.equal(shown.length, 0, 'a mention seen while muted is not shown later')
   await assert.rejects(ask('ws.mute', { teamId: 'T9', muted: true }), (e) => e.code === 'not_found')
+})
+
+test('upload with "Also send to": files go to the thread, then text and file links go to the channel too', async () => {
+  const { ask } = fakeOrca()
+  await ask('ws.connect', { token: 'xoxp-acme' })
+  const b64 = (u) => Buffer.from(u).toString('base64')
+  await ask('upload.chunk', { uploadId: 'ffffffff-6', index: 0, data: b64(new Uint8Array(10)) })
+  const before = calls.length
+  await ask('upload.send', { teamId: 'T1', channel: 'C1', threadTs: '1.000001', text: 'the plan', broadcast: true, files: [{ uploadId: 'ffffffff-6', name: 'plan.png', size: 10 }] })
+  assert.equal(slackState.completed.thread_ts, '1.000001')
+  assert.equal(slackState.completed.initial_comment, undefined, 'the text goes with the broadcast, not twice')
+  const post = calls.slice(before).find((c) => c.method === 'chat.postMessage')
+  assert.equal(post.params.reply_broadcast, 'true')
+  assert.equal(post.params.thread_ts, '1.000001')
+  assert.equal(post.params.text, 'the plan\n<https://acme.slack.com/files/U1/F8/shot.png|plan.png>')
+  // Without "Also send to": no extra message.
+  await ask('upload.chunk', { uploadId: 'ffffffff-7', index: 0, data: b64(new Uint8Array(10)) })
+  const mid = calls.length
+  await ask('upload.send', { teamId: 'T1', channel: 'C1', threadTs: '1.000001', text: 'just here', files: [{ uploadId: 'ffffffff-7', name: 'plan.png', size: 10 }] })
+  assert.equal(calls.slice(mid).filter((c) => c.method === 'chat.postMessage').length, 0)
+  assert.equal(slackState.completed.initial_comment, 'just here')
 })

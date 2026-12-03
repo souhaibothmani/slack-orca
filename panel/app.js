@@ -827,7 +827,7 @@ function base64(bytes) {
 }
 
 /** Each file goes to the worker in pieces (a request is capped), then one call sends them all. */
-async function uploadAll(teamId, channel, threadTs, text, list) {
+async function uploadAll(teamId, channel, threadTs, text, list, broadcast = false) {
   const files = []
   for (const { file } of list) {
     // A new id on every attempt: a retry after a timeout never mixes with the pieces of the first.
@@ -848,7 +848,7 @@ async function uploadAll(teamId, channel, threadTs, text, list) {
     }
     files.push({ uploadId: id, name: file.name || 'file', size: bytes.length })
   }
-  return request('upload.send', { teamId, channel, ...(threadTs ? { threadTs } : {}), ...(text ? { text } : {}), files }, { timeoutMs: 120_000 })
+  return request('upload.send', { teamId, channel, ...(threadTs ? { threadTs } : {}), ...(text ? { text } : {}), ...(threadTs && broadcast ? { broadcast: true } : {}), files }, { timeoutMs: 120_000 })
 }
 
 /**
@@ -901,7 +901,7 @@ async function send() {
   try {
     const answer = await run(() =>
       files.length
-        ? uploadAll(teamId, channel, threadTs, text, files)
+        ? uploadAll(teamId, channel, threadTs, text, files, !!threadTs && d.broadcast)
         : request('message.send', { teamId, channel, text, ...(threadTs ? { threadTs, broadcast: d.broadcast } : {}) })
     )
     if (!answer) return

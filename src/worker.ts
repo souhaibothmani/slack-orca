@@ -1745,7 +1745,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     return { ok: true as const }
   })
 
-  orca.panels.handle('upload.send', async ({ teamId, channel, threadTs, text, files }, { signal }) => {
+  orca.panels.handle('upload.send', async ({ teamId, channel, threadTs, text, files, broadcast }, { signal }) => {
     // The panel waits 120 s: stop before that, and never post the message after it gave up.
     const deadline = Date.now() + 110_000
     const budget = () => {
@@ -1785,12 +1785,30 @@ export default function activate(orca: OrcaWorkerApi): void {
         if (!put.ok) throw fail('action_failed', `Slack refused the file ${name} (${put.status}).`)
         ids.push({ id: String(target.file_id), title: name })
       }
+      // Slack's upload cannot also send a thread reply to the channel. With "Also send to", the
+      // files go to the thread alone, then the text and the files' links go as a reply that is also
+      // sent to the channel (Slack shows a file link of the workspace as the file).
+      const alsoChannel = !!threadTs && broadcast === true
       await slack(
         key,
         'files.completeUploadExternal',
-        { files: JSON.stringify(ids), channel_id: channel, thread_ts: threadTs, initial_comment: comment },
+        { files: JSON.stringify(ids), channel_id: channel, thread_ts: threadTs, initial_comment: alsoChannel ? undefined : comment },
         budget()
       )
+      if (alsoChannel) {
+        const links: string[] = []
+        for (const f of ids) {
+          const info = await slack(key, 'files.info', { file: f.id }, budget()).catch(() => null)
+          const link = String(info?.file?.permalink ?? '')
+          if (link.startsWith('https://')) links.push(`<${link}|${f.title.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\|/g, '¦')}>`)
+        }
+        await slack(
+          key,
+          'chat.postMessage',
+          { channel, thread_ts: threadTs, reply_broadcast: true, text: [comment, ...links].filter(Boolean).join('\n') || 'Shared files' },
+          budget()
+        )
+      }
     } finally {
       for (const f of files) uploads.delete(f.uploadId)
     }
