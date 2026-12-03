@@ -73,6 +73,18 @@ await page.click('.fold-inline:has-text("New")')
 await page.click('.fold-inline:has-text("Thread")')
 await page.waitForSelector('.activity >> text=Pat Smith: Thanks!')
 
+// A thread opened from the home: Back comes to the home again.
+await page.click('.activity >> text=Thread in #web-dev')
+await page.waitForSelector('.head >> text=Thread')
+await back()
+await page.waitForSelector('.fold-inline:has-text("New")')
+if (await page.isVisible('[aria-label="Message"]')) fail('Back from a home thread opened its channel')
+const newsAfter = await page.locator('.activity .activity-title').allTextContents()
+if (!newsAfter.some((t) => t.startsWith('#web-dev'))) fail('opening a thread marked its channel read: ' + JSON.stringify(newsAfter))
+// Opening it read it here; the mock still lists it, so a reload brings it back for the next check.
+await page.reload()
+await page.waitForSelector('.activity >> text=Thread in #web-dev')
+
 // "Mark as read" clears Thread at once.
 await page.click('.section:has-text("Thread") .read-all')
 await page.waitForTimeout(200)
@@ -767,7 +779,9 @@ if (!(await page.isVisible('.thread-item >> text=2 replies'))) fail('thread row 
 await snap('13-threads')
 await page.click('.thread-item')
 await page.waitForSelector('.head >> text=Thread')
+// Back goes to the list the thread came from, not to its channel.
 await page.click('.head .back')
+await page.waitForSelector('.thread-item >> text=#web-dev')
 await page.click('.head .back')
 await page.waitForSelector('[aria-label^="Threads"]')
 

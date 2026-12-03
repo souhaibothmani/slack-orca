@@ -1250,6 +1250,10 @@ export default function activate(orca: OrcaWorkerApi): void {
   orca.panels.handle('message.delete', async ({ teamId, channel, ts }) => {
     if (!isId(channel) || !isTs(ts)) throw fail('invalid_params', 'Unknown message.')
     await slack(await token(teamId), 'chat.delete', { channel, ts })
+    // A deleted thread start with no replies leaves the kept Threads list at once (with replies
+    // Slack keeps the thread, "This message was deleted").
+    const kept = myThreads.get(teamId)
+    if (kept) kept.answer = { ...kept.answer, threads: kept.answer.threads.filter((t) => !(t.channel === channel && t.threadTs === ts && !t.replyCount)) }
     orca.panels.post('conv.touched', { teamId, channel, threadTs: null })
     return { ok: true as const }
   })

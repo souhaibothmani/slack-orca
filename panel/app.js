@@ -591,10 +591,14 @@ function markThreadRead(thread) {
   void request('thread.read', { teamId, channel, threadTs, ts: last.ts }).catch(() => undefined)
 }
 
-async function openActivity(item) {
+/** `from`: the list the click came from ('home' or 'threads'); the thread's back button goes there. */
+async function openActivity(item, from) {
   if (!item.threadTs) return openConv(item.channel)
-  await openConv(item.channel)
-  if (S.nav.channel === item.channel) await openThread(item.threadTs)
+  // Only the thread is shown: its channel is not loaded, so it is not marked read. It loads if
+  // you go to it from the thread.
+  const key = convKey(item.channel)
+  if (S.conv?.key !== key) S.conv = { key, channel: item.channel, messages: [], hasMore: false, loaded: false }
+  await openThread(item.threadTs, from)
 }
 
 /** The DM with a person: the one in the list, or Slack opens a new one. */
@@ -697,7 +701,7 @@ async function openConv(channel) {
   S.thread = null
   S.scroll = 'bottom'
   go({ screen: 'conv', team: S.nav.team, channel })
-  if (fresh) void showCached(S.conv)
+  if (fresh || !S.conv.loaded) void showCached(S.conv)
   await refreshConv()
 }
 
@@ -806,12 +810,12 @@ async function openBroadcast(m) {
   setTimeout(() => S.highlight?.ts === m.ts && Date.now() >= S.highlight.until && ((S.highlight = null), render()), 3100)
 }
 
-async function openThread(ts) {
+async function openThread(ts, from) {
   const conv = S.conv
   if (!conv) return
   S.thread = { key: `${conv.key}:${ts}`, ts, messages: [], loaded: false }
   S.scroll = 'bottom'
-  go({ screen: 'thread', team: S.nav.team, channel: conv.channel, thread: ts })
+  go({ screen: 'thread', team: S.nav.team, channel: conv.channel, thread: ts, ...(from ? { from } : {}) })
   await refreshThread()
 }
 
@@ -829,10 +833,16 @@ const refreshThread = single(async (quiet = false) => {
   markThreadRead(thread)
 })
 
-function backToConv() {
+/** Back from a thread: to the list it was opened from (home, Threads), else to its conversation.
+ *  `fresh`: the Threads list is asked from Slack again (a thread was deleted). */
+function backToConv(fresh = false) {
+  const from = S.nav.from
   S.thread = null
+  if (from === 'threads') return void openThreads(fresh)
+  if (from === 'home') return go({ screen: 'home', team: S.nav.team })
   S.scroll = 'bottom'
   go({ screen: 'conv', team: S.nav.team, channel: S.nav.channel })
+  if (S.conv && !S.conv.loaded) void showCached(S.conv)
   void refreshConv(true)
 }
 
@@ -1281,7 +1291,15 @@ async function remove(m) {
   S.confirmDelete = null
   if (!answer) return render()
   if (S.nav.screen === 'thread') {
-    if (m.ts === S.thread?.ts) return backToConv()
+    if (m.ts === S.thread?.ts) {
+      // No replies: the thread is gone, from the Threads list too, before Back may show it. With
+      // replies Slack keeps it ("This message was deleted"), so it stays listed.
+      if (!S.thread.messages.some((x) => x.ts !== m.ts && !x.pending)) {
+        deletedThreads.add(`${teamId}:${channel}:${m.ts}`)
+        if (S.threadList?.items) S.threadList.items = S.threadList.items.filter((t) => !(t.channel === channel && t.threadTs === m.ts))
+      }
+      return backToConv(true)
+    }
     await refreshThread(true)
   } else await refreshConv(true)
 }
@@ -2759,7 +2777,7 @@ function activityRow(item) {
   const text = preview(item.preview.text, c) || 'File or attachment'
   return h(
     'button',
-    { class: `activity${item.mention ? ' hot' : ''}`, key: `a-${item.channel}-${item.threadTs ?? ''}`, onclick: () => openActivity(item) },
+    { class: `activity${item.mention ? ' hot' : ''}`, key: `a-${item.channel}-${item.threadTs ?? ''}`, onclick: () => openActivity(item, 'home') },
     item.threadTs ? h('span', { class: 'kind' }, icon('thread')) : conv ? convIcon(conv) : h('span', { class: 'kind' }, icon('hash')),
     h(
       'span',
@@ -2774,6 +2792,9 @@ function activityRow(item) {
 // ---------- Threads: every thread you are in, newest reply first (as Slack's Threads view) ----------
 
 let threadsSeq = 0
+/** Threads deleted here (`team:channel:ts`): Slack's search can still list them for a while. */
+const deletedThreads = new Set()
+
 async function openThreads(fresh = false) {
   const teamId = S.nav.team
   if (!teamId) return
@@ -2787,7 +2808,8 @@ async function openThreads(fresh = false) {
     if (seq !== threadsSeq || S.threadList?.teamId !== teamId) return
     addUsers(teamId, answer.users)
     // Slack was busy part-way: the list may miss some threads (not kept by the worker).
-    S.threadList = { teamId, items: answer.threads, loading: false, error: answer.partial ? 'Slack is busy: some threads may be missing. Refresh in a minute.' : null }
+    const items = answer.threads.filter((t) => !deletedThreads.has(`${teamId}:${t.channel}:${t.threadTs}`))
+    S.threadList = { teamId, items, loading: false, error: answer.partial ? 'Slack is busy: some threads may be missing. Refresh in a minute.' : null }
   } catch (e) {
     if (seq !== threadsSeq || S.threadList?.teamId !== teamId) return
     S.threadList = { teamId, items: kept?.items ?? null, loading: false, error: e?.message || 'Threads did not load.' }
@@ -2813,7 +2835,7 @@ function threadRow(t) {
   const fresh = (S.activity.get(S.nav.team)?.threads ?? []).find((x) => x.channel === t.channel && x.threadTs === t.threadTs)
   return h(
     'button',
-    { class: `activity thread-item${fresh ? ' unread' : ''}`, key: `t-${t.channel}-${t.threadTs}`, onclick: () => openActivity({ channel: t.channel, threadTs: t.threadTs }) },
+    { class: `activity thread-item${fresh ? ' unread' : ''}`, key: `t-${t.channel}-${t.threadTs}`, onclick: () => openActivity({ channel: t.channel, threadTs: t.threadTs }, 'threads') },
     h('span', { class: 'kind' }, icon('thread')),
     h(
       'span',
