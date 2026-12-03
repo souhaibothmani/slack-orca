@@ -76,6 +76,7 @@ function fakeSlack() {
     }
     if (method === 'conversations.replies' && slackState.replies) return json(slackState.replies(params))
     if (method === 'conversations.replies') return json({ ok: true, messages: [{ ts: '1.000001', user: 'U2', text: 'parent', thread_ts: '1.000001' }, { ts: '1.500000', user: 'U1', text: 'r', thread_ts: '1.000001' }] })
+    if (method === 'chat.postMessage' && slackState.postFails) return json({ ok: false, error: 'ratelimited' })
     if (method === 'chat.postMessage') {
       slackState.posted.push(params)
       return json({ ok: true, ts: '5.000005', message: { ts: '5.000005', user: 'U1', text: params.text, thread_ts: params.thread_ts } })
@@ -1200,4 +1201,16 @@ test('upload with "Also send to": files go to the thread, then text and file lin
   await ask('upload.send', { teamId: 'T1', channel: 'C1', threadTs: '1.000001', text: 'just here', files: [{ uploadId: 'ffffffff-7', name: 'plan.png', size: 10 }] })
   assert.equal(calls.slice(mid).filter((c) => c.method === 'chat.postMessage').length, 0)
   assert.equal(slackState.completed.initial_comment, 'just here')
+})
+
+test('upload with "Also send to": a failure after the files are in the thread is a warning, not an error', async () => {
+  const { ask } = fakeOrca()
+  await ask('ws.connect', { token: 'xoxp-acme' })
+  await ask('upload.chunk', { uploadId: 'abababab-8', index: 0, data: Buffer.from(new Uint8Array(10)).toString('base64') })
+  slackState.postFails = true
+  const a = await ask('upload.send', { teamId: 'T1', channel: 'C1', threadTs: '1.000001', text: 'the plan', broadcast: true, files: [{ uploadId: 'abababab-8', name: 'plan.png', size: 10 }] })
+  slackState.postFails = false
+  assert.equal(a.ok, true)
+  assert.match(a.warning, /files are in the thread/)
+  assert.equal(JSON.parse(slackState.completed.files)[0].title, 'plan.png', 'the files were sent once')
 })

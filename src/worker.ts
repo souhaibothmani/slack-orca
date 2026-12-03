@@ -1757,6 +1757,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     if (threadTs !== undefined && !isTs(threadTs)) throw fail('invalid_params', 'Bad thread.')
     if (!Array.isArray(files) || !files.length || files.length > 10) throw fail('invalid_params', 'Choose 1 to 10 files.')
     const comment = typeof text === 'string' && text.trim() ? cleanText(text) : undefined
+    let sent: { ok: true; warning?: string } = { ok: true }
     const key = await token(teamId)
     const ids: { id: string; title: string }[] = []
     try {
@@ -1796,23 +1797,25 @@ export default function activate(orca: OrcaWorkerApi): void {
         budget()
       )
       if (alsoChannel) {
-        const links: string[] = []
-        for (const f of ids) {
-          const info = await slack(key, 'files.info', { file: f.id }, budget()).catch(() => null)
-          const link = String(info?.file?.permalink ?? '')
-          if (link.startsWith('https://')) links.push(`<${link}|${f.title.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\|/g, '¦')}>`)
+        // The files are in the thread now: a failure from here must not make a retry upload them again.
+        try {
+          const links: string[] = []
+          for (const f of ids) {
+            const info = await slack(key, 'files.info', { file: f.id }, budget())
+            const link = String(info?.file?.permalink ?? '')
+            if (link.startsWith('https://')) links.push(`<${link}|${f.title.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\|/g, '¦')}>`)
+          }
+          if (!links.length && !comment) throw new Error('no file link')
+          await slack(key, 'chat.postMessage', { channel, thread_ts: threadTs, reply_broadcast: true, text: [comment, ...links].filter(Boolean).join('\n') }, budget())
+        } catch (error) {
+          orca.log(`also send to channel failed: ${(error as Error).message}`)
+          sent = { ok: true, warning: 'The files are in the thread, but sending to the channel failed. Send the text again, without the files.' }
         }
-        await slack(
-          key,
-          'chat.postMessage',
-          { channel, thread_ts: threadTs, reply_broadcast: true, text: [comment, ...links].filter(Boolean).join('\n') || 'Shared files' },
-          budget()
-        )
       }
     } finally {
       for (const f of files) uploads.delete(f.uploadId)
     }
     orca.panels.post('conv.touched', { teamId, channel, threadTs: threadTs ?? null })
-    return { ok: true as const }
+    return sent
   })
 }

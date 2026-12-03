@@ -905,6 +905,12 @@ async function send() {
         : request('message.send', { teamId, channel, text, ...(threadTs ? { threadTs, broadcast: d.broadcast } : {}) })
     )
     if (!answer) return
+    if (answer.warning) {
+      // The files went; only the text for the channel did not: the files leave the box, the text stays.
+      S.attach.delete(key)
+      S.error = answer.warning
+      return render()
+    }
     useEmoji(countEmoji(text))
     // Shown at once: the message Slack answered with, or for files a "Sending…" stand-in.
     const startedAt = Math.floor(Date.now() / 1000)
