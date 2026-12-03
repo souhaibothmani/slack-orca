@@ -1146,3 +1146,15 @@ test('threads.mine: Slack slowing down is said, not kept as "no threads"; recent
   assert.equal(a.threads[0].threadTs, '9000.000001', 'the thread I started today is in, first')
   slackState.replies = null
 })
+
+test('ws.mute keeps the flag, also across a new token for the same workspace', async () => {
+  const { ask } = fakeOrca()
+  await ask('ws.connect', { token: 'xoxp-acme' })
+  const a = await ask('ws.mute', { teamId: 'T1', muted: true })
+  assert.equal(a.workspaces.find((w) => w.teamId === 'T1').muted, true)
+  await ask('ws.connect', { token: 'xoxp-acme' })
+  assert.equal((await ask('ws.list')).workspaces.find((w) => w.teamId === 'T1').muted, true)
+  await ask('ws.mute', { teamId: 'T1', muted: false })
+  assert.equal((await ask('ws.list')).workspaces.find((w) => w.teamId === 'T1').muted, false)
+  await assert.rejects(ask('ws.mute', { teamId: 'T1', muted: 'yes' }), (e) => e.code === 'invalid_params')
+})

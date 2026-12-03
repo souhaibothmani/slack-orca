@@ -2431,6 +2431,7 @@ function wsMenu() {
         { class: 'item', onclick: () => switchTeam(w.teamId) },
         wsLogo(w),
         h('span', { class: 'grow' }, w.name),
+        w.muted ? h('span', { class: 'muted-mark', 'aria-label': 'Notifications muted' }, icon('mute')) : null,
         badge(S.totals[w.teamId]?.unread ?? 0, (S.totals[w.teamId]?.mentions ?? 0) > 0),
         w.teamId === S.nav.team ? icon('check') : null
       )
@@ -2438,8 +2439,28 @@ function wsMenu() {
     S.iconsLoaded && !Object.keys(S.teamIcons).length ? h('div', { class: 'menu-note' }, 'No logos: the workspaces have none, or the Slack app lacks the team:read permission.') : null,
     h('div', { class: 'sep' }),
     h('button', { class: 'item', onclick: () => go({ screen: 'add', team: S.nav.team }) }, icon('plus'), h('span', { class: 'grow' }, 'Add workspace')),
+    ws()
+      ? h(
+          'button',
+          { class: 'item', onclick: () => void toggleWsMute(S.nav.team) },
+          icon(ws().muted ? 'bell' : 'mute'),
+          h('span', { class: 'grow' }, ws().muted ? `Turn on notifications for ${ws().name}` : `Mute notifications of ${ws().name}`)
+        )
+      : null,
     ws() ? h('button', { class: 'item danger', onclick: () => disconnect(S.nav.team) }, icon('x'), h('span', { class: 'grow' }, `Disconnect ${ws().name}`)) : null
   )
+}
+
+/** A muted workspace sends no desktop notification and counts nothing in Orca's status bar. */
+async function toggleWsMute(teamId) {
+  const w = S.workspaces?.find((x) => x.teamId === teamId)
+  if (!w) return
+  const muted = !w.muted
+  S.menu = false
+  S.workspaces = S.workspaces.map((x) => (x.teamId === teamId ? { ...x, muted } : x))
+  render()
+  const answer = await run(() => request('ws.mute', { teamId, muted }))
+  if (answer) setWorkspaces(answer.workspaces)
 }
 
 function convRow(c, title, unread) {
@@ -2596,6 +2617,7 @@ function homeScreen() {
       { class: 'ws-btn', 'aria-label': 'Switch workspace', onclick: (e) => (e.stopPropagation(), (S.menu = !S.menu), render()) },
       w && S.teamIcons[w.teamId] ? wsLogo(w) : null,
       h('span', { class: 'ws-name' }, w?.name ?? 'Slack'),
+      w?.muted ? h('span', { class: 'muted-mark', 'aria-label': 'Notifications muted' }, icon('mute')) : null,
       othersUnread() ? h('span', { class: 'dot', title: 'News in another workspace' }) : null,
       icon('chevron')
     ),

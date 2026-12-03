@@ -650,8 +650,19 @@ await page.evaluate(() => window.orca.__emit('notify.open', { target: { teamId: 
 await page.waitForTimeout(600)
 if (!(await page.isVisible('.head .title >> text=Sofia')) || (await composeText()) !== 'half a thought') fail('notify.open took the panel away from a message being written')
 
-// Threads: the button on the home lists the threads you are in; one opens its thread.
+// Muting a workspace: from its menu; the name shows it muted; the same item turns it back on.
 await page.click('.head .back')
+await page.click('.ws-btn')
+await page.click('.menu .item >> text=Mute notifications of')
+await page.waitForSelector('.ws-btn .muted-mark')
+await page.click('.ws-btn')
+await page.click('.menu .item >> text=Turn on notifications for')
+await page.waitForSelector('.ws-btn .muted-mark', { state: 'detached' })
+await page.waitForTimeout(300)
+if ((await get('__muted')).join('|') !== 'T1:true|T1:false') fail('ws.mute calls: ' + JSON.stringify(await get('__muted')))
+await page.keyboard.press('Escape').catch(() => undefined)
+
+// Threads: the button on the home lists the threads you are in; one opens its thread.
 await page.waitForSelector('[aria-label="Threads"]')
 await page.click('[aria-label="Threads"]')
 await page.waitForSelector('.thread-item >> text=#web-dev')

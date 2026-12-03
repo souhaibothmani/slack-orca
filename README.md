@@ -2,7 +2,9 @@
 
 Slack in Orca's right sidebar, as yourself. Two screens:
 
-1. **Home**: the workspace name at the top opens the switcher (switch, add, disconnect; a badge per
+1. **Home**: the workspace name at the top opens the switcher (switch, add, **mute notifications**
+   of the workspace: no desktop notifications and no count in Orca's status bar, its badges stay;
+   disconnect; a badge per
    workspace, and a dot when another workspace has news). The pencil starts a new message. Below:
    - **New**: conversations with unread messages, newest first, with who wrote what. Red badge =
      a DM, a group DM, or a mention of you (`@you`, `@here`, `@channel`).

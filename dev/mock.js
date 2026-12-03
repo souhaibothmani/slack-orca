@@ -128,6 +128,11 @@ const answers = {
     return { ok: true }
   },
   'thread.read': () => ({ ok: true }),
+  'ws.mute': ({ teamId, muted }) => {
+    workspaces = workspaces.map((w) => (w.teamId === teamId ? { ...w, muted } : w))
+    window.__muted = (window.__muted || []).concat([`${teamId}:${muted}`])
+    return { workspaces }
+  },
   // As the worker: threads you are in, newest reply first.
   'threads.mine': ({ teamId }) => {
     window.__threadsAsked = (window.__threadsAsked || 0) + 1

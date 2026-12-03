@@ -53,6 +53,7 @@ declare module 'orca' {
     'conv.mute': { input: { teamId: string; channel: string; muted: boolean }; output: { muted: string[] } }
     /** Searches every message the person can see in the workspace (search.messages), newest first. */
     'search.run': { input: { teamId: string; query: string; page?: number }; output: SearchPage }
+    'ws.mute': { input: { teamId: string; muted: boolean }; output: { workspaces: Workspace[] } }
     /** Threads you are in (you wrote in them, or are named), newest reply first, read or not. */
     'threads.mine': { input: { teamId: string; fresh?: boolean }; output: { threads: ThreadItem[]; users: SlackUser[]; partial?: boolean } }
     /** Every item under New ('convs') or Thread ('threads') becomes read. */
@@ -99,6 +100,8 @@ export type Workspace = {
   userId: string
   userName: string
   storedIn: 'keychain' | 'storage'
+  /** No desktop notifications and no status bar count for this workspace. */
+  muted?: boolean
 }
 
 export type ConvKind = 'channel' | 'private' | 'dm' | 'group'

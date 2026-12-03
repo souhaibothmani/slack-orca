@@ -617,9 +617,14 @@ export default function activate(orca: OrcaWorkerApi): void {
     }
   }
 
+  /** Muted workspaces, as last read from the list (the status bar counts without waiting for storage). */
+  const mutedTeams = new Set<string>()
   async function list(): Promise<Workspace[]> {
     const stored = await orca.storage.get(LIST_KEY)
-    return Array.isArray(stored) ? (stored as unknown as Workspace[]) : []
+    const all = Array.isArray(stored) ? (stored as unknown as Workspace[]) : []
+    mutedTeams.clear()
+    for (const w of all) if (w.muted) mutedTeams.add(w.teamId)
+    return all
   }
 
   async function token(teamId: string): Promise<string> {
@@ -739,12 +744,24 @@ export default function activate(orca: OrcaWorkerApi): void {
     teamIcons.delete(workspace.teamId)
     await orca.storage.delete(`teamicon.${workspace.teamId}`)
     const others = (await list()).filter((w) => w.teamId !== workspace.teamId)
+    // A new token for the same workspace keeps it muted.
+    if (before?.muted && before.userId === workspace.userId) workspace.muted = true
     const workspaces = [...others, workspace]
     await orca.storage.set(LIST_KEY, workspaces as unknown as never)
     teams.delete(workspace.teamId)
     orca.panels.post('ws.changed', { workspaces })
     orca.log(`connected ${workspace.name}, token kept in ${workspace.storedIn}`)
     return { workspace, workspaces }
+  })
+
+  orca.panels.handle('ws.mute', async ({ teamId, muted }) => {
+    if (!isId(teamId) || typeof muted !== 'boolean') throw fail('invalid_params', 'Unknown workspace.')
+    const workspaces = (await list()).map((w) => (w.teamId === teamId ? { ...w, muted } : w))
+    await orca.storage.set(LIST_KEY, workspaces as unknown as never)
+    await list()
+    orca.panels.post('ws.changed', { workspaces })
+    void updateBadge()
+    return { workspaces }
   })
 
   orca.panels.handle('ws.disconnect', async ({ teamId }) => {
@@ -1302,7 +1319,8 @@ export default function activate(orca: OrcaWorkerApi): void {
    * enabled, so the search loop finds new messages with no panel open. Asked only on a change.
    */
   async function updateBadge(): Promise<void> {
-    const n = Object.values(totals()).reduce((sum, t) => sum + t.mentions, 0)
+    // A muted workspace counts nothing here (its badges in the panel stay).
+    const n = Object.entries(totals()).reduce((sum, [teamId, t]) => sum + (mutedTeams.has(teamId) ? 0 : t.mentions), 0)
     const text = n > 0 ? `# ${n > 999 ? '999+' : n}` : ''
     if (text === shownBadge) return
     shownBadge = text
@@ -1437,6 +1455,8 @@ export default function activate(orca: OrcaWorkerApi): void {
   }
 
   async function notify(ws: Workspace, alerts: Hit[]): Promise<void> {
+    // A muted workspace shows no desktop notification (read again: muted since the search began).
+    if (ws.muted || (await list()).find((w) => w.teamId === ws.teamId)?.muted) return
     const team = teams.get(ws.teamId)
     // People users.info found (other orgs, new joiners) have a name too.
     const users = [...(team?.users ?? []), ...(seen.get(ws.teamId)?.values() ?? [])]
