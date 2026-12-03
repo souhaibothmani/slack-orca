@@ -34,8 +34,13 @@ export const SCOPES = [
 ]
 /** The search loop refreshes its channel list this often; a new DM is known from the search itself. */
 const TEAM_REFRESH_MS = 20 * 60_000
-/** In the manifest, used when the token has it, never required: team:read gives the workspace logo. */
-export const OPTIONAL_SCOPES = ['team:read']
+/**
+ * In the manifest, used when the token has it, never required: team:read gives the workspace logo,
+ * reactions:read the reactions you gave (your most used emoji).
+ */
+export const OPTIONAL_SCOPES = ['team:read', 'reactions:read']
+/** Your reactions read for your most used emoji: the newest this many items (100 a page). */
+const REACTION_PAGES = 10
 /** The worker looks for new messages in every connected workspace this often. */
 export const ACTIVITY_MS = 20_000
 /** Only Slack's own file host ever sees the token (file object docs: "Only send this header to a Slack file host"). */
@@ -118,15 +123,18 @@ async function slack(
  * Follows next_cursor up to `pages` pages and joins the `field` arrays. `partial`: a rate limit
  * after the first page keeps what came in (a very big workspace's people list) instead of failing.
  */
-async function paged(token: string, method: string, field: string, params: Record<string, string | number | boolean>, pages: number, partial = false): Promise<Raw[]> {
-  const out: Raw[] = []
+async function paged(token: string, method: string, field: string, params: Record<string, string | number | boolean>, pages: number, partial = false): Promise<Raw[] & { cut?: boolean }> {
+  const out: Raw[] & { cut?: boolean } = []
   let cursor = ''
   for (let i = 0; i < pages; i++) {
     let page: Raw
     try {
       page = await slack(token, method, { ...params, cursor: cursor || undefined })
     } catch (error) {
-      if (partial && out.length && (error as Fail).code === 'rate_limited') break
+      if (partial && out.length && (error as Fail).code === 'rate_limited') {
+        out.cut = true
+        break
+      }
       throw error
     }
     out.push(...((page[field] as Raw[]) ?? []))
@@ -1699,6 +1707,38 @@ export default function activate(orca: OrcaWorkerApi): void {
     const team = teams.get(teamId)
     if (team && !team.convs.some((c) => c.id === id)) teams.set(teamId, { ...team, convs: [...team.convs, conv] })
     return { conv }
+  })
+
+  // ---------- the reactions you gave (needs the optional reactions:read) ----------
+
+  /** How many times you gave each reaction, on your newest reacted items. `scope: false` = no reactions:read. */
+  orca.panels.handle('emoji.reactions', async ({ teamId }) => {
+    const key = await token(teamId)
+    const self = selfOf(teamId, await list())
+    if (!self) throw fail('not_permitted', 'Your Slack user is not known: connect the workspace again.')
+    let items: Raw[] & { cut?: boolean }
+    try {
+      items = await paged(key, 'reactions.list', 'items', { full: true, limit: 100 }, REACTION_PAGES, true)
+    } catch (error) {
+      if ((error as Fail).slack === 'missing_scope') return { scope: false as const, counts: {}, items: 0, truncated: false }
+      throw error
+    }
+    const counts: Record<string, number> = {}
+    // A message with several of your reactions comes once per reaction, each copy with all of them.
+    const seen = new Set<string>()
+    for (const item of items) {
+      const target = item.type === 'file_comment' ? (item.comment ?? {}) : (item.message ?? item.file ?? {})
+      const id = item.type === 'file_comment' ? `c:${target.id}` : item.message ? `m:${item.channel}:${target.ts}` : `f:${target.id}`
+      if (seen.has(id)) continue
+      seen.add(id)
+      for (const r of (target.reactions as Raw[] | undefined) ?? []) {
+        const name = String(r.name ?? '')
+        const users = Array.isArray(r.users) ? r.users.map(String) : []
+        if (name && users.includes(self)) counts[name] = (counts[name] ?? 0) + 1
+      }
+    }
+    // Cut by a rate limit: the panel keeps nothing of it and reads it all again next time.
+    return { scope: true as const, counts, items: seen.size, truncated: Boolean(items.cut) }
   })
 
   orca.panels.handle('reaction.set', async ({ teamId, channel, ts, name, on }) => {

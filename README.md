@@ -56,7 +56,8 @@ them. Profile pictures come from Slack's public CDN, fetched without the token.
 The composer: Enter sends, Shift+Enter adds a line. The smile in the format bar opens an emoji
 picker (search, Enter or click puts the emoji where the caret was). Both emoji pickers (this one and
 the reaction one) start with **Frequently used**: the five emoji you use most. The first time, the
-plugin reads your own last messages in each workspace (a search for `from:me`, three pages, slowly);
+plugin reads your own last messages in each workspace (a search for `from:me`, three pages, slowly)
+and, with `reactions:read`, every reaction you gave on your newest 1,000 reacted items;
 then every reaction you add and every message you send counts. Kept in the plugin's storage. Type `@` for people (and `@here`, `@channel`,
 `@everyone`) or `#` for channels; arrows and Enter or Tab pick. Mentions go out as real Slack
 mentions, so people get notified. The paperclip attaches files (up to 10, 20 MB each); a pasted
@@ -149,7 +150,7 @@ scopes below, then keeps it in the OS keychain (plugin storage when the machine 
 
 User Token Scopes: `channels:read groups:read im:read mpim:read channels:history groups:history
 im:history mpim:history users:read chat:write search:read im:write channels:write groups:write
-mpim:write reactions:write files:read files:write`, and optionally `team:read`.
+mpim:write reactions:write files:read files:write`, and optionally `team:read` and `reactions:read`.
 
 `channels:write`, `groups:write`, `im:write` and `mpim:write` are what Slack asks for marking as
 read and opening DMs. They also allow creating and archiving channels; the plugin never does.
@@ -158,6 +159,12 @@ read and opening DMs. They also allow creating and archiving channels; the plugi
 (the plugin asks again every hour, so a logo shows soon after the permission is added).
 To add it to an app made before: OAuth & Permissions → User Token Scopes → add `team:read` →
 Reinstall, then paste the token again with **Add workspace** (the workspace keeps its data).
+
+`reactions:read` is optional too: with it, **Frequently used** in the emoji pickers counts every
+reaction you gave (your newest 1,000 reacted messages and files), read once per workspace. Without it,
+only the emoji in your recent messages and the ones you pick here count, and the picker says so. Add it the same
+way as `team:read`; the reactions are read after you paste the new token with **Add workspace**, or
+at the next start of Orca. Custom emoji of the workspace are not in the pickers, so they do not count.
 
 ## How it works
 

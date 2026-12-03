@@ -61,6 +61,7 @@ declare module 'orca' {
     'thread.read': { input: { teamId: string; channel: string; threadTs: string; ts: string }; output: { ok: true } }
     /** The DM with a person, opened if it does not exist yet. */
     'conv.open': { input: { teamId: string; userId: string }; output: { conv: Conv } }
+    'emoji.reactions': { input: { teamId: string }; output: { scope: boolean; counts: Record<string, number>; items: number; truncated: boolean } }
     'reaction.set': { input: { teamId: string; channel: string; ts: string; name: string; on: boolean }; output: { ok: true } }
     /** A Slack-hosted thumbnail as a data: URL (the panel cannot fetch, and Slack wants the token). */
     'file.thumb': { input: { teamId: string; url: string }; output: { dataUrl: string } }

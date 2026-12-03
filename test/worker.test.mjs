@@ -99,6 +99,21 @@ function fakeSlack() {
       return json({ ok: true, members: ['U8'], response_metadata: { next_cursor: '' } })
     }
     if (method === 'conversations.open') return json({ ok: true, channel: { id: 'D77' } })
+    if (method === 'reactions.list') {
+      if (!slackState.reactionsRead) return json({ ok: false, error: 'missing_scope', needed: 'reactions:read' })
+      const mine = (name, users) => ({ name, users, count: users.length })
+      if (!params.cursor)
+        return json({ ok: true, items: [
+          { type: 'message', channel: 'C1', message: { ts: '1.1', reactions: [mine('+1', ['U1', 'U2']), mine('eyes', ['U2'])] } },
+          // A message with two of your reactions comes twice: it counts once.
+          { type: 'message', channel: 'C1', message: { ts: '1.2', reactions: [mine('rocket', ['U1']), mine('tada', ['U1'])] } },
+          { type: 'message', channel: 'C1', message: { ts: '1.2', reactions: [mine('rocket', ['U1']), mine('tada', ['U1'])] } },
+          { type: 'file_comment', file: { id: 'F1', reactions: [mine('x', ['U1'])] }, comment: { id: 'Fc1', reactions: [mine('wave', ['U1'])] } },
+          { type: 'file', file: { id: 'F2', reactions: [mine('+1::skin-tone-3', ['U1'])] } }
+        ], response_metadata: { next_cursor: 'r2' } })
+      if (slackState.reactionsLimited) return new Response('', { status: 429, headers: { 'Retry-After': '30' } })
+      return json({ ok: true, items: [{ type: 'message', channel: 'C2', message: { ts: '2.1', reactions: [mine('fire', ['U1']), mine('+1', ['U1'])] } }], response_metadata: { next_cursor: '' } })
+    }
     if (method === 'reactions.add') return json(slackState.reacted ? { ok: false, error: 'already_reacted' } : { ok: true })
     if (method === 'reactions.remove') return json({ ok: false, error: 'no_reaction' })
     if (method === 'files.getUploadURLExternal') return json({ ok: true, upload_url: slackState.badUploadHost ? 'https://evil.example/u' : 'https://files.slack.com/upload/v1/abc', file_id: 'F' + params.filename.length })
@@ -455,6 +470,20 @@ test('conv.open, reactions, thumbnails', async () => {
   await assert.rejects(ask('file.thumb', { teamId: 'T1', url: 'https://evil.example/a.png' }), (e) => e.code === 'invalid_params')
   await assert.rejects(ask('file.thumb', { teamId: 'T1', url: 'https://files.slack.com.evil.example/a.png' }), (e) => e.code === 'invalid_params')
   await assert.rejects(ask('file.thumb', { teamId: 'T1', url: 'https://files.slack.com/huge.png' }), (e) => e.code === 'too_large')
+})
+
+test('emoji.reactions: counts only the reactions you gave, over the pages; no reactions:read is not an error', async () => {
+  const { ask } = fakeOrca()
+  await ask('ws.connect', { token: 'xoxp-acme' })
+  assert.deepEqual(await ask('emoji.reactions', { teamId: 'T1' }), { scope: false, counts: {}, items: 0, truncated: false })
+  slackState.reactionsRead = true
+  const got = await ask('emoji.reactions', { teamId: 'T1' })
+  assert.deepEqual(got, { scope: true, counts: { '+1': 2, rocket: 1, tada: 1, wave: 1, '+1::skin-tone-3': 1, fire: 1 }, items: 5, truncated: false })
+  const asked = calls.filter((c) => c.method === 'reactions.list')
+  assert.deepEqual([asked.at(-1).params.full, asked.at(-1).params.limit, asked.at(-1).params.cursor], ['true', '100', 'r2'])
+  // Slack slows down after the first page: what came is marked cut, so the panel reads again later.
+  slackState.reactionsLimited = true
+  assert.equal((await ask('emoji.reactions', { teamId: 'T1' })).truncated, true)
 })
 
 test('upload: pieces join, one complete call with the comment and thread, bad hosts refused', async () => {

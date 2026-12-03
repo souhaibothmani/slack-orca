@@ -215,6 +215,8 @@ const S = {
   emojiInto: null,
   /** Emoji used, { name: { n, at } }: the most used five head the pickers. */
   emojiUsage: {},
+  /** Workspaces whose Slack app lacks reactions:read: the favourites cannot count your reactions. */
+  noReactionScope: new Set(),
   /** Files waiting to be sent, per composer: key -> [{ id, file }]. */
   attach: new Map(),
   /** Thumbnail url -> data: URL, 'loading' or 'error'. */
@@ -250,19 +252,24 @@ async function loadEmojiUsage() {
   }
 }
 
-/** Usage writes go one after the other, each added to what is stored then (another panel too). */
+/**
+ * Usage writes go one after the other, each added to what is stored then (another panel too).
+ * `seed`: these counts are a workspace's first reading, from its messages ('seeded') or from the
+ * reactions you gave ('reacted'); the workspace is then marked, so it is read once.
+ */
 let emojiWrites = Promise.resolve()
-function useEmoji(counts, seededTeam = null) {
-  if (!Object.keys(counts).length && !seededTeam) return
+function useEmoji(counts, seed = null) {
+  if (!Object.keys(counts).length && !seed) return
   S.emojiUsage = addUsage(S.emojiUsage, counts)
   emojiWrites = emojiWrites
     .then(async () => {
       // A failed read is not "nothing stored": writing then would wipe every count.
       const stored = await orca.storage.get(EMOJI_KEY)
       const base = stored && typeof stored === 'object' ? stored : { usage: {}, seeded: [] }
-      // Another panel seeded this workspace meanwhile: its counts are in already.
-      if (seededTeam && (base.seeded ?? []).includes(seededTeam)) counts = {}
-      const next = { usage: addUsage(base.usage, counts), seeded: seededTeam ? [...new Set([...(base.seeded ?? []), seededTeam])] : (base.seeded ?? []) }
+      // Another panel read this workspace meanwhile: its counts are in already.
+      if (seed && (base[seed.list] ?? []).includes(seed.team)) counts = {}
+      const next = { ...base, usage: addUsage(base.usage, counts) }
+      if (seed) next[seed.list] = [...new Set([...(base[seed.list] ?? []), seed.team])]
       S.emojiUsage = next.usage
       await orca.storage.set(EMOJI_KEY, next)
     })
@@ -294,7 +301,29 @@ async function seedEmojiUsage() {
         if (page >= answer.pages) break
       }
       // Slack said nothing (busy, offline): tried again next time, not marked done.
-      if (answered) useEmoji(counts, w.teamId)
+      if (answered) useEmoji(counts, { list: 'seeded', team: w.teamId })
+    }
+    // Then every reaction you gave (your newest 1,000 reacted items): what you react with most.
+    for (const w of S.workspaces ?? []) {
+      const saved = await loadEmojiUsage()
+      if ((saved.reacted ?? []).includes(w.teamId) || !w.userId) continue
+      await new Promise((r) => setTimeout(r, 2000))
+      // Orca's longest wait for one request; slower (Slack very slow) is tried again next time.
+      const answer = await request('emoji.reactions', { teamId: w.teamId }, { timeoutMs: 120_000 }).catch(() => null)
+      // Cut by Slack's rate limit: nothing counted, all read again next time (no count twice).
+      if (!answer || answer.truncated) continue
+      if (!answer.scope) {
+        // The Slack app has no reactions:read yet: asked again after Add workspace or the next start.
+        S.noReactionScope.add(w.teamId)
+        continue
+      }
+      S.noReactionScope.delete(w.teamId)
+      const counts = {}
+      for (const [name, c] of Object.entries(answer.counts)) {
+        const k = emojiKey(name)
+        if (k) counts[k] = (counts[k] ?? 0) + c
+      }
+      useEmoji(counts, { list: 'reacted', team: w.teamId })
     }
   } finally {
     seeding = false
@@ -313,6 +342,9 @@ function emojiGrid(query, names, pick, extra = {}) {
     { class: 'emoji-grid' },
     h('div', { class: 'emoji-section' }, 'Frequently used'),
     favs.map(button),
+    S.noReactionScope.has(S.nav.team)
+      ? h('div', { class: 'emoji-note muted' }, 'Your reactions are not counted: add reactions:read to the Slack app (see the README).')
+      : null,
     h('div', { class: 'emoji-section' }, 'All'),
     rest.map(button)
   )

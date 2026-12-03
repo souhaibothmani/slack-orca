@@ -589,6 +589,7 @@ export const MANIFEST = {
         'channels:write',
         'groups:write',
         'mpim:write',
+        'reactions:read',
         'reactions:write',
         'files:read',
         'files:write',
