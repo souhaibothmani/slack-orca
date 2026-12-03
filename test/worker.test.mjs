@@ -1158,3 +1158,24 @@ test('ws.mute keeps the flag, also across a new token for the same workspace', a
   assert.equal((await ask('ws.list')).workspaces.find((w) => w.teamId === 'T1').muted, false)
   await assert.rejects(ask('ws.mute', { teamId: 'T1', muted: 'yes' }), (e) => e.code === 'invalid_params')
 })
+
+test('a muted workspace shows no notification and counts nothing in the status bar; unmuted, it does again', async () => {
+  const { ask, tick, shown, callsOf } = fakeOrca()
+  await ask('ws.connect', { token: 'xoxp-acme' })
+  slackState.matches = [{ channel: { id: 'C1' }, ts: '100.000001', user: 'U2', text: 'before install' }]
+  await tick()
+  await ask('ws.mute', { teamId: 'T1', muted: true })
+  slackState.matches = [
+    { channel: { id: 'C1' }, ts: '100.000001', user: 'U2', text: 'before install' },
+    { channel: { id: 'C1' }, ts: '200.000001', user: 'U2', text: 'ping <@U1>' }
+  ]
+  await tick()
+  assert.equal(shown.length, 0, 'no notification while muted')
+  assert.deepEqual((await ask('activity.get', { teamId: 'T1' })).totals.T1, { unread: 1, mentions: 1 }, 'the panel still counts it')
+  assert.notEqual(callsOf('statusBar.update').at(-1)?.visible, true, 'the status bar counts nothing')
+  await ask('ws.mute', { teamId: 'T1', muted: false })
+  await tick()
+  assert.equal(callsOf('statusBar.update').at(-1).text, '# 1', 'unmuted: counted again')
+  assert.equal(shown.length, 0, 'a mention seen while muted is not shown later')
+  await assert.rejects(ask('ws.mute', { teamId: 'T9', muted: true }), (e) => e.code === 'not_found')
+})

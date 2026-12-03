@@ -2461,6 +2461,11 @@ async function toggleWsMute(teamId) {
   render()
   const answer = await run(() => request('ws.mute', { teamId, muted }))
   if (answer) setWorkspaces(answer.workspaces)
+  else {
+    // Not saved: show what the worker has, not what was clicked.
+    S.workspaces = S.workspaces?.map((x) => (x.teamId === teamId ? { ...x, muted: !muted } : x)) ?? null
+    render()
+  }
 }
 
 function convRow(c, title, unread) {

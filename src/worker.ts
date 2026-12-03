@@ -756,7 +756,9 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   orca.panels.handle('ws.mute', async ({ teamId, muted }) => {
     if (!isId(teamId) || typeof muted !== 'boolean') throw fail('invalid_params', 'Unknown workspace.')
-    const workspaces = (await list()).map((w) => (w.teamId === teamId ? { ...w, muted } : w))
+    const now = await list()
+    if (!now.some((w) => w.teamId === teamId)) throw fail('not_found', 'Unknown workspace.')
+    const workspaces = now.map((w) => (w.teamId === teamId ? { ...w, muted } : w))
     await orca.storage.set(LIST_KEY, workspaces as unknown as never)
     await list()
     orca.panels.post('ws.changed', { workspaces })
@@ -1319,6 +1321,8 @@ export default function activate(orca: OrcaWorkerApi): void {
    * enabled, so the search loop finds new messages with no panel open. Asked only on a change.
    */
   async function updateBadge(): Promise<void> {
+    // Which workspaces are muted, read now (also on the very first count).
+    await list().catch(() => [])
     // A muted workspace counts nothing here (its badges in the panel stay).
     const n = Object.entries(totals()).reduce((sum, [teamId, t]) => sum + (mutedTeams.has(teamId) ? 0 : t.mentions), 0)
     const text = n > 0 ? `# ${n > 999 ? '999+' : n}` : ''
