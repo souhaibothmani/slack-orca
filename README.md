@@ -68,6 +68,8 @@ a coloured bar, the title as a link, fields side by side and the footer (buttons
 GIFs from Slack's picker play in the message (Giphy's smaller copy). In the box, pictures and videos show as small squares (a click
 opens them big) and other files as cards with their type and size; hover one for its ✕.
 
+**Links** ask where to open: **Open in Orca** (Orca's own browser, through Orca's `orca` command line: on a Mac Orca installs it in /usr/local/bin from its Settings; on Linux the desktop app's own copy is used) or **Open in your browser**; tick **Always** to stop asking, Alt (Option) + click to choose again. Without the `orca` command, links open in your browser with a short note.
+
 ## How new messages are found
 
 Every 20 s the worker asks Slack's search (`search.messages`) for the newest messages of every

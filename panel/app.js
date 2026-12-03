@@ -1,6 +1,7 @@
 // The Slack panel: plain DOM in Orca's sandboxed frame. It talks only to the plugin's own worker
 // (`orca.plugin.request` / `orca.plugin.on`), which is the part that calls Slack.
 // Screens: Connect -> Conversations -> Conversation -> Thread, with a back button.
+import { openLink } from './links.js'
 import {
   MANIFEST_TEXT,
   archiveUrl,
@@ -1480,8 +1481,16 @@ function iconButton(name, label, onclick, opts = {}) {
   return h('button', { class: `icon-btn${opts.cls ? ' ' + opts.cls : ''}`, title: label, 'aria-label': label, disabled: opts.disabled, onclick }, icon(name, opts.spin ? 'spin' : ''))
 }
 
+/** A web link: in Orca's browser or the computer's, as the person chooses (see links.js). */
 function open(url) {
-  if (url && safeUrl(url)) void orca.shell?.openExternal(url)
+  if (!url || !safeUrl(url)) return
+  // An e-mail address opens the mail app, as before.
+  if (/^mailto:/i.test(url)) return void orca.shell?.openExternal(url)?.catch?.(() => undefined)
+  openLink(url, {
+    inOrca: (u) => request('link.orca', { url: u }, { timeoutMs: 30_000 }),
+    outside: (u) => orca.shell?.openExternal(u),
+    onError: (text) => ((S.error = text), render())
+  })
 }
 
 const initials = (name) =>

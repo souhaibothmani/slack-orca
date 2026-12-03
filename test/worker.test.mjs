@@ -1280,3 +1280,25 @@ test('upload with "Also send to": a failure after the files are in the thread is
   assert.match(a.warning, /files are in the thread/)
   assert.equal(JSON.parse(slackState.completed.files)[0].title, 'plan.png', 'the files were sent once')
 })
+
+test('openInOrca: only web addresses; the next place when the command is missing; Orca’s own reason', async () => {
+  const { openInOrca, cliError, orcaCliPaths } = await import('../src/notify.ts')
+  const { mkdtempSync, writeFileSync, chmodSync } = await import('node:fs')
+  const { tmpdir } = await import('node:os')
+  for (const bad of ['javascript:alert(1)', '-x', 'https://a b', 'file:///etc/passwd']) await assert.rejects(openInOrca(bad, []), /Not a web address/)
+  await assert.rejects(openInOrca('https://example.com', ['/nope/orca', '/nope/orca2']), /not installed/)
+  const dir = mkdtempSync(`${tmpdir()}/orca-cli-`)
+  const fail = `${dir}/fail`
+  writeFileSync(fail, '#!/bin/sh\necho \'{"ok":false,"error":{"message":"No Orca window is open"}}\'\nexit 1\n')
+  const ok = `${dir}/ok`
+  // Records what it was given: the address arrives as one argument, after --url.
+  writeFileSync(ok, `#!/bin/sh\nprintf '%s\\n' "$@" > ${dir}/args\nexit 0\n`)
+  chmodSync(fail, 0o755)
+  chmodSync(ok, 0o755)
+  await assert.rejects(openInOrca('https://example.com', ['/nope/orca', fail]), /No Orca window is open/)
+  await openInOrca('https://example.com/a?b=1&c=2', ['/nope/orca', ok])
+  const { readFileSync } = await import('node:fs')
+  assert.deepEqual(readFileSync(`${dir}/args`, 'utf8').trim().split('\n'), ['open-url', '--url', 'https://example.com/a?b=1&c=2', '--json'])
+  assert.equal(cliError('not json', 'line 1\nthe reason\n'), 'the reason')
+  assert.ok(orcaCliPaths('/home/x').includes('/home/x/.config/orca/linux-orca-cli-shim/orca'))
+})

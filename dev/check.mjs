@@ -196,8 +196,23 @@ await page.waitForSelector('.transcript i >> text=after lunch')
 await snap('4c-audio')
 // A video link is a card with its picture and a play mark; a click opens it in the browser.
 await page.waitForSelector('.pcard.video .pcard-thumb img')
+// A link asks where to open it: Orca's browser or yours; "Always" stops asking.
 await page.click('.pcard.video')
+await page.waitForSelector('.link-menu')
+await snap('4d-link-menu')
+// Esc closes it with nothing opened.
+await page.keyboard.press('Escape')
+await page.waitForSelector('.link-menu', { state: 'detached' })
+if ((await get('__opened')).length) fail('Esc on the link menu opened something')
+await page.click('.pcard.video')
+await page.waitForSelector('.link-menu')
+await page.click('.link-menu >> text=Open in your browser')
 if (!(await get('__opened')).includes('https://www.youtube.com/watch?v=abc')) fail('video card did not open the browser')
+await page.click('.pcard.video')
+await page.check('.link-menu input[type=checkbox]')
+await page.click('.link-menu >> text=Open in Orca')
+await page.waitForFunction(() => (window.__inOrca || []).includes('https://www.youtube.com/watch?v=abc'))
+if (await page.isVisible('.link-menu')) fail('the link menu stayed open')
 
 // Members: the button in the header lists them, the search filters, a click opens the DM.
 await page.click('[aria-label="Members"]')
@@ -527,10 +542,22 @@ await page.keyboard.type('ed')
 if ((await composeText()) !== 'half typed') fail('typing lost across a poll: ' + (await composeText()))
 await page.fill(compose, '')
 
-// Links open outside, through Orca.
+// Links: the remembered choice (Orca) opens at once, no menu; Alt-click asks again.
 await page.click('text=the log viewer')
-const opened = await get('__opened')
-if (!opened.includes('https://logs.example.com/x')) fail('link not opened: ' + opened)
+await page.waitForFunction(() => (window.__inOrca || []).includes('https://logs.example.com/x'))
+if (await page.isVisible('.link-menu')) fail('a remembered choice still asked')
+await page.click('text=the log viewer', { modifiers: ['Alt'] })
+await page.waitForSelector('.link-menu')
+// A click elsewhere closes it.
+await page.mouse.click(5, 300)
+await page.waitForSelector('.link-menu', { state: 'detached' })
+// Orca's browser fails: the link opens in the computer's browser, with Orca's reason.
+await page.evaluate(() => (window.__orcaFails = true))
+await page.click('text=the log viewer')
+await page.waitForSelector("text=Orca's browser did not open (No Orca window is open): opened in your browser.")
+if ((await get('__opened')).filter((u) => u === 'https://logs.example.com/x').length !== 1) fail('the failed Orca link did not open in the browser')
+await page.evaluate(() => (window.__orcaFails = false))
+await page.click('.banner [aria-label="Close"]').catch(() => undefined)
 
 // Edit your own message: mentions come back as names, Enter saves.
 const mine = page.locator('.msg', { hasText: 'On it.' })

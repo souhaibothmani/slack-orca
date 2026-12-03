@@ -2,7 +2,7 @@
 // Orca starts it on the panel's first plugin.request and transpiles this file when it loads.
 import type { OrcaWorkerApi } from 'orca/worker'
 import type { Activity, ActivityItem, Conv, HistoryPage, NotifyTarget, SearchHit, SlackCard, SlackFile, SlackImage, SlackMessage, SlackPreview, SlackUser, TeamData, ThreadItem, Totals, Workspace } from './protocol'
-import { createNotifier } from './notify.ts'
+import { createNotifier, openInOrca } from './notify.ts'
 import type { Note, NotifierOptions } from './notify.ts'
 
 const API = 'https://slack.com/api/'
@@ -1853,6 +1853,17 @@ export default function activate(orca: OrcaWorkerApi): void {
     }
     // Cut by a rate limit: the panel keeps nothing of it and reads it all again next time.
     return { scope: true as const, counts, items: seen.size, truncated: Boolean(items.cut) }
+  })
+
+  /** A web link in Orca's own browser (the panel asked the person where to open it). */
+  orca.panels.handle('link.orca', async ({ url }) => {
+    if (typeof url !== 'string') throw fail('invalid_params', 'Not a web address.')
+    try {
+      await openInOrca(url)
+    } catch (error) {
+      throw fail('unavailable', (error as Error).message)
+    }
+    return { ok: true as const }
   })
 
   orca.panels.handle('reaction.set', async ({ teamId, channel, ts, name, on }) => {
