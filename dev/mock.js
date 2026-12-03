@@ -207,6 +207,9 @@ window.orca = {
   plugin: {
     // Orca's real caps (read from its bundle): 66,560 bytes per panel request, 1 MiB per answer.
     request: async (name, input) => {
+      // As Orca: the input must be JSON; an undefined field is refused ("input: Invalid input").
+      const hasUndefined = (v) => v === undefined || (v && typeof v === 'object' && Object.values(v).some(hasUndefined))
+      if (input !== undefined && hasUndefined(input)) throw Object.assign(new Error(`input: Invalid input (${name})`), { code: 'invalid_params' })
       const asked = new TextEncoder().encode(JSON.stringify({ name, input })).length
       if (asked > 66_560) throw Object.assign(new Error('message too large'), { code: 'too_large' })
       await new Promise((r) => setTimeout(r, 30))
