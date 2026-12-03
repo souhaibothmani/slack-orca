@@ -1075,6 +1075,11 @@ test('audio clips: download address, transcript preview; previews as cards; vtt 
   // A shared or forwarded Slack message stays text, whole.
   const shared = toMessage({ ts: '2.000001', user: 'U2', text: '', attachments: [{ from_url: 'https://acme.slack.com/archives/C1/p1', is_msg_unfurl: true, text: 'the forwarded words' }] }, 'U1')
   assert.deepEqual([shared.previews, shared.text], [[], 'the forwarded words'])
+  // A thread reply also sent to the channel keeps the start of its thread; other messages carry no root.
+  const bc = toMessage({ ts: '3.000001', user: 'U2', text: 'done', subtype: 'thread_broadcast', thread_ts: '1.000001', root: { user: 'U3', text: 'x'.repeat(900) } }, 'U1')
+  assert.deepEqual([bc.threadTs, bc.root.user, bc.root.text.length], ['1.000001', 'U3', 500])
+  assert.equal(toMessage({ ts: '3.000002', user: 'U2', text: 'done', subtype: 'thread_broadcast', thread_ts: '1.000001' }, 'U1').root, null)
+  assert.equal('root' in shared, false)
   // A cue whose text is a number is kept.
   assert.equal(vttText('WEBVTT\n\n1\n00:00:00.000 --> 00:00:01.000\n11\n\n2\n00:00:01.000 --> 00:00:02.000\nleads'), '11 leads')
   assert.equal(vttText('WEBVTT\n\n1\n00:00:00.000 --> 00:00:02.000\nciao a tutti\n\n2\n00:00:02.000 --> 00:00:04.000\n<v Speaker>come va</v>'), 'ciao a tutti come va')

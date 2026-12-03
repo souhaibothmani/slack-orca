@@ -233,6 +233,8 @@ export type SlackMessage = {
   reactions: SlackReaction[]
   /** Link previews (YouTube, articles), at most 4. */
   previews?: SlackPreview[]
+  /** A thread reply also sent to the channel ("replied to a thread"): the thread's first message, cut. */
+  root?: { user: string | null; text: string } | null
 }
 
 /** One message found by search. */

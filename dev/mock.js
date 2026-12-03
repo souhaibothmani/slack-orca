@@ -56,10 +56,12 @@ const history = {
         { name: 'screen.png', url: 'https://acme.slack.com/files/y', thumb: 'https://files.slack.com/t/screen_360.png', full: 'https://files.slack.com/t/screen_1024.png', width: 360, height: 200 }
       ]
     }),
-    m(ts(19), 'U4', 'Thanks! :tada: Safe travels :airplane: :wave::skin-tone-3:')
+    m(ts(19), 'U4', 'Thanks! :tada: Safe travels :airplane: :wave::skin-tone-3:'),
+    // A thread reply also sent to the channel: Slack shows "replied to a thread: <its start>".
+    m(ts(18), 'U2', 'Booked the big room too', { subtype: 'thread_broadcast', threadTs: ts(40), root: { user: 'U3', text: 'Can we move the review to 3pm? <!here>' } })
   ]
 }
-const threads = { [ts(40)]: [history.C2[5], m(ts(35), 'U2', 'Fine for me'), m(ts(30), 'U1', 'Ok, moved.')] }
+const threads = { [ts(40)]: [history.C2[5], m(ts(35), 'U2', 'Fine for me'), m(ts(30), 'U1', 'Ok, moved.'), history.C2[10]] }
 // The other workspace has its own copy of a word, for the search over every workspace.
 history.C9 = [m(ts(12), 'U8', 'The side project cert is renewed.')]
 // Messages dev/check.mjs points notifications at.

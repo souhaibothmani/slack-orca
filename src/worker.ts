@@ -194,6 +194,9 @@ export function toMessage(raw: Raw, selfId: string): SlackMessage {
     threadTs: raw.thread_ts ? String(raw.thread_ts) : null,
     replyCount: Number(raw.reply_count ?? 0),
     subtype: raw.subtype ? String(raw.subtype) : null,
+    ...(raw.subtype === 'thread_broadcast'
+      ? { root: raw.root ? { user: raw.root.user ? String(raw.root.user) : null, text: String(raw.root.text ?? '').slice(0, 500) } : null }
+      : {}),
     edited: Boolean(raw.edited),
     files: ((raw.files as Raw[]) ?? []).map((f) => {
       const thumb = f.thumb_360 || f.thumb_480 || f.thumb_160 || null
@@ -685,7 +688,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     const ids = new Set<string>()
     for (const m of messages) {
       if (m.user) ids.add(m.user)
-      for (const match of m.text.matchAll(/<@([UW][A-Z0-9]+)/g)) ids.add(match[1])
+      for (const match of `${m.text} ${m.root?.text ?? ''}`.matchAll(/<@([UW][A-Z0-9]+)/g)) ids.add(match[1])
     }
     const missing = [...ids].filter((id) => !known.has(id))
     const wanted = missing.filter((id) => !found.has(id) && !unknown.has(id)).slice(0, 20)

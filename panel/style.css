@@ -2375,3 +2375,22 @@ img.ws-logo {
 .ws-bell.on {
   color: var(--fg);
 }
+
+/* "replied to a thread: …" on a thread reply also sent to the channel. */
+.broadcast-of {
+  display: block;
+  max-width: 100%;
+  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+}
+
+.broadcast-of .broadcast-root {
+  color: var(--mention-fg);
+}
+
+.broadcast-of:hover .broadcast-root {
+  text-decoration: underline;
+}

@@ -756,6 +756,20 @@ async function loadOlder() {
   render()
 }
 
+/** "replied to a thread": opens the thread, this reply marked in it. */
+async function openBroadcast(m) {
+  await openThread(m.threadTs)
+  if (S.thread?.ts !== m.threadTs || !S.thread.loaded) return
+  if (!S.thread.messages.some((x) => x.ts === m.ts)) {
+    S.error = 'That message is not loaded here: open it in Slack.'
+    return render()
+  }
+  S.highlight = { ts: m.ts, until: Date.now() + 3000 }
+  S.scroll = { to: m.ts }
+  render()
+  setTimeout(() => S.highlight?.ts === m.ts && Date.now() >= S.highlight.until && ((S.highlight = null), render()), 3100)
+}
+
 async function openThread(ts) {
   const conv = S.conv
   if (!conv) return
@@ -1929,6 +1943,15 @@ function message(m, prev, { inThread = false } = {}) {
       { class: 'content' },
       head ? h('div', { class: 'meta' }, person(authorOf(m), 'author'), h('span', { class: 'time' }, m.pending ? 'sending…' : clock(m.ts))) : null,
       profileCard(m),
+      // A thread reply also sent here, as Slack shows it: "replied to a thread: <its start>"; a click opens it.
+      !inThread && m.subtype === 'thread_broadcast' && m.threadTs
+        ? h(
+            'button',
+            { class: 'broadcast-of', onclick: () => void openBroadcast(m) },
+            h('span', { class: 'muted' }, 'replied to a thread: '),
+            h('span', { class: 'broadcast-root' }, m.root ? preview(m.root.text, c, 160) || 'File or attachment' : 'open the thread')
+          )
+        : null,
       editing
         ? editor()
         : h(

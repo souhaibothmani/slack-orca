@@ -135,7 +135,7 @@ await page.evaluate(() => {
     window.__copied = f.value?.slice(f.selectionStart, f.selectionEnd) ?? ''
   })
 })
-await page.locator('.msg', { hasText: 'Can we move the review' }).hover()
+await page.locator('.msg:not(:has(.broadcast-of))', { hasText: 'Can we move the review' }).hover()
 await page.click('.replies-link')
 await page.waitForSelector('.flash.on >> text=Copied')
 if (await page.isVisible('[aria-label="Slack link"]')) fail('a link field shows after copy')
@@ -415,8 +415,21 @@ await page.waitForTimeout(300)
 const code = (await get('__sent')).at(-1)?.text ?? ''
 if (code.includes('\u200b') || !code.includes('npm run build')) fail('code span sent: ' + JSON.stringify(code))
 
+// A thread reply also sent to the channel shows what it answers; a click opens the thread on it.
+const bcast = page.locator('.msg', { hasText: 'Booked the big room too' })
+if (!((await bcast.locator('.broadcast-of').textContent()) ?? '').startsWith('replied to a thread: Can we move the review to 3pm?')) fail('a broadcast reply does not say which thread it answers')
+await bcast.scrollIntoViewIfNeeded()
+await snap('7d-broadcast')
+await bcast.locator('.broadcast-of').click()
+await page.waitForSelector('.head >> text=Thread')
+await page.waitForSelector('.msg.found >> text=Booked the big room too')
+if (await page.isVisible('.broadcast-of')) fail('"replied to a thread" shows inside the thread')
+await back()
+await page.waitForSelector('text=Thanks!')
+await page.waitForSelector('.msg.found', { state: 'detached', timeout: 5000 })
+
 // Quote a message in your reply: it comes in as a quote, the reply goes under it.
-const msgToQuote = page.locator('.msg', { hasText: 'Can we move the review' })
+const msgToQuote = page.locator('.msg:not(:has(.broadcast-of))', { hasText: 'Can we move the review' })
 await msgToQuote.hover()
 await msgToQuote.locator('[aria-label="Quote in your reply"]').click()
 if (!(await composeHtml()).includes('<blockquote>')) fail('quote not in the box: ' + (await composeHtml()))
@@ -428,7 +441,7 @@ const quoted = (await get('__sent')).at(-1)?.text ?? ''
 if (quoted !== '&gt; Can we move the review to 3pm? <!here>\nYes, 3pm works') fail('quote reply sent: ' + JSON.stringify(quoted))
 
 // Forward: choose where, add a note, send; a note says where it went, with Open.
-const toForward = page.locator('.msg', { hasText: 'Can we move the review' }).first()
+const toForward = page.locator('.msg:not(:has(.broadcast-of))', { hasText: 'Can we move the review' }).first()
 await toForward.hover()
 await toForward.locator('[aria-label="Forward"]').click()
 await page.waitForSelector('.modal >> text=Forward message')

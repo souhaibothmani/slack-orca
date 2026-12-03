@@ -38,7 +38,8 @@ Slack in Orca's right sidebar, as yourself. Two screens:
    here and in Slack. Click a name or an avatar for the profile card and **Message**. Hover a
    message to react, reply in a thread, open it in Slack, or edit and delete your own. A thread
    opens inside this screen; **Also send to #channel** broadcasts your reply (with files too: Slack's upload cannot do it, so
-   the files go to the thread and the text with the files' links goes to the channel as well). The 👥 button in
+   the files go to the thread and the text with the files' links goes to the channel as well). A reply sent
+   to the channel shows **replied to a thread:** and the start of the thread, as in Slack; a click opens the thread on it. The 👥 button in
    the header lists the members (search, click to write). A click on an image opens it over the
    whole panel (Esc closes it). People show their Slack profile picture. A voice clip plays in
    the message (speed 1×, 1.2×, 1.5×, 2×, kept between starts) with Slack's transcript in italic
