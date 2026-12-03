@@ -2342,3 +2342,36 @@ img.ws-logo {
 .thread-item.unread .activity-title {
   font-weight: 700;
 }
+
+/* A workspace row in the switcher: the workspace, then its bell. */
+.menu .item-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.menu .item-row .item {
+  flex: 1;
+  min-width: 0;
+}
+
+.ws-bell {
+  width: 28px;
+  height: 28px;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 6px;
+  color: var(--muted);
+}
+
+.ws-bell:hover {
+  background: var(--hover);
+  color: var(--fg);
+}
+
+/* Muted: the crossed bell stays visible. */
+.ws-bell.on {
+  color: var(--fg);
+}

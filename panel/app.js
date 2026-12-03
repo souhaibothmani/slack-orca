@@ -2425,28 +2425,34 @@ function wsMenu() {
   return h(
     'div',
     { class: 'menu', onclick: (e) => e.stopPropagation() },
+    // Each workspace: switch to it, and its own bell (as WhatsApp's accounts).
     (S.workspaces ?? []).map((w) =>
       h(
-        'button',
-        { class: 'item', onclick: () => switchTeam(w.teamId) },
-        wsLogo(w),
-        h('span', { class: 'grow' }, w.name),
-        w.muted ? h('span', { class: 'muted-mark', 'aria-label': 'Notifications muted' }, icon('mute')) : null,
-        badge(S.totals[w.teamId]?.unread ?? 0, (S.totals[w.teamId]?.mentions ?? 0) > 0),
-        w.teamId === S.nav.team ? icon('check') : null
+        'div',
+        { class: 'item-row' },
+        h(
+          'button',
+          { class: 'item', onclick: () => switchTeam(w.teamId) },
+          wsLogo(w),
+          h('span', { class: 'grow' }, w.name),
+          badge(S.totals[w.teamId]?.unread ?? 0, (S.totals[w.teamId]?.mentions ?? 0) > 0),
+          w.teamId === S.nav.team ? icon('check') : null
+        ),
+        h(
+          'button',
+          {
+            class: `ws-bell${w.muted ? ' on' : ''}`,
+            'aria-label': w.muted ? `Turn on notifications for ${w.name}` : `Mute notifications of ${w.name}`,
+            'data-tip': w.muted ? 'Turn notifications on' : 'Mute notifications',
+            onclick: () => void toggleWsMute(w.teamId)
+          },
+          icon(w.muted ? 'mute' : 'bell')
+        )
       )
     ),
     S.iconsLoaded && !Object.keys(S.teamIcons).length ? h('div', { class: 'menu-note' }, 'No logos: the workspaces have none, or the Slack app lacks the team:read permission.') : null,
     h('div', { class: 'sep' }),
     h('button', { class: 'item', onclick: () => go({ screen: 'add', team: S.nav.team }) }, icon('plus'), h('span', { class: 'grow' }, 'Add workspace')),
-    ws()
-      ? h(
-          'button',
-          { class: 'item', onclick: () => void toggleWsMute(S.nav.team) },
-          icon(ws().muted ? 'bell' : 'mute'),
-          h('span', { class: 'grow' }, ws().muted ? `Turn on notifications for ${ws().name}` : `Mute notifications of ${ws().name}`)
-        )
-      : null,
     ws() ? h('button', { class: 'item danger', onclick: () => disconnect(S.nav.team) }, icon('x'), h('span', { class: 'grow' }, `Disconnect ${ws().name}`)) : null
   )
 }
@@ -2456,7 +2462,7 @@ async function toggleWsMute(teamId) {
   const w = S.workspaces?.find((x) => x.teamId === teamId)
   if (!w) return
   const muted = !w.muted
-  S.menu = false
+  // The menu stays open: several workspaces can be muted in a row.
   S.workspaces = S.workspaces.map((x) => (x.teamId === teamId ? { ...x, muted } : x))
   render()
   const answer = await run(() => request('ws.mute', { teamId, muted }))

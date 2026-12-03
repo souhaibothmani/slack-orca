@@ -653,10 +653,10 @@ if (!(await page.isVisible('.head .title >> text=Sofia')) || (await composeText(
 // Muting a workspace: from its menu; the name shows it muted; the same item turns it back on.
 await page.click('.head .back')
 await page.click('.ws-btn')
-await page.click('.menu .item >> text=Mute notifications of')
+await page.click('[aria-label="Mute notifications of Acme Studio"]')
 await page.waitForSelector('.ws-btn .muted-mark')
-await page.click('.ws-btn')
-await page.click('.menu .item >> text=Turn on notifications for')
+await snap('1d-workspace-muted')
+await page.click('[aria-label="Turn on notifications for Acme Studio"]')
 await page.waitForSelector('.ws-btn .muted-mark', { state: 'detached' })
 await page.waitForTimeout(300)
 if ((await get('__muted')).join('|') !== 'T1:true|T1:false') fail('ws.mute calls: ' + JSON.stringify(await get('__muted')))
