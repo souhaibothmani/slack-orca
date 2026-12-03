@@ -313,15 +313,50 @@ await page.waitForTimeout(300)
 if (await page.isVisible('.drop-zone')) fail('drop frame stuck after the drag stopped')
 await page.dispatchEvent('[data-k="body"]', 'dragover', { dataTransfer: dt })
 await page.dispatchEvent('[data-k="body"]', 'drop', { dataTransfer: dt })
-await page.waitForSelector('.chip >> text=dropped.png')
+await page.waitForSelector('.tile [aria-label="Preview dropped.png"]')
 if (await page.isVisible('.drop-zone')) fail('drop frame still shown after the drop')
+await page.hover('.tile:has([aria-label="Preview dropped.png"])')
 await page.click('[aria-label="Remove dropped.png"]')
+
+// A picture in the box shows as a small square; a click opens it big, Esc closes it.
+const pic = await page.evaluateHandle(async () => {
+  const c = document.createElement('canvas')
+  c.width = 120
+  c.height = 80
+  const g = c.getContext('2d')
+  g.fillStyle = '#3a7bd5'
+  g.fillRect(0, 0, 120, 80)
+  g.fillStyle = '#f5c542'
+  g.fillRect(20, 20, 50, 40)
+  const blob = await new Promise((r) => c.toBlob(r, 'image/png'))
+  const d = new DataTransfer()
+  d.items.add(new File([blob], 'board.png', { type: 'image/png' }))
+  d.items.add(new File(['a,b'], 'numbers.csv', { type: 'text/csv' }))
+  return d
+})
+await page.dispatchEvent('[data-k="body"]', 'dragover', { dataTransfer: pic })
+await page.dispatchEvent('[data-k="body"]', 'drop', { dataTransfer: pic })
+await page.waitForSelector('.tile-open img')
+const tileImg = await page.locator('.tile-open img').evaluate((i) => new Promise((r) => (i.complete ? r(i.naturalWidth) : (i.onload = () => r(i.naturalWidth)))))
+if (tileImg !== 120) fail('the picture preview did not draw: ' + tileImg)
+if (!((await page.textContent('.file-card')) ?? '').includes('CSV')) fail('a file card shows no kind')
+await snap('7c-attach-preview')
+await page.click('[aria-label="Preview board.png"]')
+await page.waitForSelector('.lightbox img.lightbox-img')
+await snap('7d-attach-big')
+await page.keyboard.press('Escape')
+await page.waitForSelector('.lightbox', { state: 'detached' })
+await page.hover('.tile:has([aria-label="Preview board.png"])')
+await page.click('[aria-label="Remove board.png"]')
+await page.hover('.file-card')
+await page.click('[aria-label="Remove numbers.csv"]')
+if (await page.isVisible('.attachments')) fail('attachments left after removing them')
 
 // Attach a file: a chip, then one upload with the comment.
 await page.setInputFiles('.composer input[type=file]', { name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('hello file') })
 // A pasted-size screenshot (300 KB) goes in several small pieces.
 await page.setInputFiles('.composer input[type=file]', { name: 'shot.png', mimeType: 'image/png', buffer: Buffer.alloc(300 * 1024, 7) })
-await page.waitForSelector('.chip >> text=notes.txt')
+await page.waitForSelector('.file-card >> text=notes.txt')
 await page.click(compose)
 await page.keyboard.type('the notes')
 await snap('8-attachment')
@@ -348,7 +383,7 @@ await page.waitForSelector('text=This message is too long to send from here')
 if ((await composeText()).length !== 70_000) fail('the long message was lost')
 await page.fill(compose, '')
 await page.click('.banner [aria-label="Close"]')
-if (await page.isVisible('.chip')) fail('attachment chip still there after send')
+if (await page.isVisible('.attachments')) fail('attachment still there after send')
 
 // Formatting shows as it will look in Slack (no marks in the box); the sent text has Slack's marks.
 // Selects the characters a..b of the box's text.

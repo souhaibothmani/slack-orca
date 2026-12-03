@@ -61,7 +61,8 @@ and, with `reactions:read`, every reaction you gave on your newest 1,000 reacted
 then every reaction you add and every message you send counts. Kept in the plugin's storage. Type `@` for people (and `@here`, `@channel`,
 `@everyone`) or `#` for channels; arrows and Enter or Tab pick. Mentions go out as real Slack
 mentions, so people get notified. The paperclip attaches files (up to 10, 20 MB each); a pasted
-screenshot becomes an attachment.
+screenshot becomes an attachment. In the box, pictures and videos show as small squares (a click
+opens them big) and other files as cards with their type and size; hover one for its ✕.
 
 ## How new messages are found
 

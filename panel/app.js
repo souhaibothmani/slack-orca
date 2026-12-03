@@ -857,11 +857,34 @@ function addFiles(key, list) {
     return render()
   }
   const now = attached(key)
-  S.attach.set(key, [...now, ...files.map((file) => ({ id: crypto.randomUUID(), file }))].slice(0, 10))
+  const next = [...now, ...files.map((file) => ({ id: crypto.randomUUID(), file, url: previewUrl(file) }))]
+  // Past 10 files the newest are left out: their previews are let go at once.
+  for (const x of next.slice(10)) if (x.url) URL.revokeObjectURL(x.url)
+  S.attach.set(key, next.slice(0, 10))
   render()
 }
 
+/** Pictures and videos the panel can draw get a preview in the box, as in Slack. */
+const PREVIEWABLE = /^(image\/(png|jpeg|gif|webp|bmp|svg\+xml|avif)|video\/(mp4|webm|quicktime))$/
+function previewUrl(file) {
+  return PREVIEWABLE.test(file.type) ? URL.createObjectURL(file) : null
+}
+
+/** The files leave the box (sent, or removed): their previews are let go. */
+function clearAttached(key) {
+  for (const x of attached(key)) letGo(x)
+  S.attach.delete(key)
+}
+
+/** A preview let go; its big view closes with it (a let-go picture would show broken). */
+function letGo(x) {
+  if (!x?.url) return
+  if (S.lightbox?.local === x.url) S.lightbox = null
+  URL.revokeObjectURL(x.url)
+}
+
 function dropFile(key, id) {
+  letGo(attached(key).find((x) => x.id === id))
   S.attach.set(key, attached(key).filter((x) => x.id !== id))
   render()
 }
@@ -953,7 +976,7 @@ async function send() {
     if (!answer) return
     if (answer.warning) {
       // The files went; only the text for the channel did not: the files leave the box, the text stays.
-      S.attach.delete(key)
+      clearAttached(key)
       S.error = answer.warning
       return render()
     }
@@ -983,7 +1006,7 @@ async function send() {
       const target = threadTs ? S.thread : S.conv
       if (target && (threadTs ? S.thread?.key : S.conv?.key) === key) target.messages = withLocal(key, target.messages)
     }
-    if (files.length) S.attach.delete(key)
+    if (files.length) clearAttached(key)
     // Cleared only now: a failed send keeps what was typed.
     if (d.text === sent) {
       d.text = ''
@@ -1650,6 +1673,13 @@ function openLightbox(f, opener) {
   root.querySelector('[data-k="lightbox-close"]')?.focus()
 }
 
+/** A file still in the message box, big: the picture, or the video with its controls. */
+function openLocal(x, opener) {
+  S.lightbox = { local: x.url, video: x.file.type.startsWith('video/'), name: x.file.name || 'file', opener }
+  render()
+  root.querySelector('[data-k="lightbox-close"]')?.focus()
+}
+
 /** Closes the image and puts the focus back on the picture that opened it. */
 function closeLightbox() {
   const opener = S.lightbox?.opener
@@ -1662,6 +1692,17 @@ function closeLightbox() {
 function lightbox() {
   const box = S.lightbox
   if (!box) return null
+  if (box.local) {
+    const close = () => closeLightbox()
+    return h(
+      'div',
+      { class: 'lightbox', role: 'dialog', 'aria-label': box.name, onclick: close },
+      h('div', { class: 'lightbox-bar', onclick: (e) => e.stopPropagation() }, h('span', { class: 'lightbox-name' }, box.name), h('button', { class: 'icon-btn', key: 'lightbox-close', title: 'Close', 'aria-label': 'Close', onclick: close }, icon('x'))),
+      box.video
+        ? h('video', { class: 'lightbox-img', key: 'lightbox-video', keep: true, src: box.local, controls: true, autoplay: true, playsinline: true, onclick: (e) => e.stopPropagation() })
+        : h('img', { class: 'lightbox-img', src: box.local, alt: box.name, onclick: (e) => e.stopPropagation() })
+    )
+  }
   const full = bigImages.get(box.full)
   const small = S.thumbs.get(box.thumb)
   const ready = (v) => v && v !== 'loading' && v !== 'error'
@@ -2336,6 +2377,39 @@ function formatBar(field) {
   )
 }
 
+/** A file in the message box, as Slack shows it: a picture or video as a small square, any other file as a card. A click opens it big. */
+function attachmentTile(key, x) {
+  const name = x.file.name || 'file'
+  const video = x.url && x.file.type.startsWith('video/')
+  const remove = h('button', { class: 'tile-x', title: 'Remove', 'aria-label': `Remove ${name}`, disabled: S.sending, onclick: () => dropFile(key, x.id) }, icon('x'))
+  if (x.url)
+    return h(
+      'span',
+      { class: 'tile' },
+      h(
+        'button',
+        { class: 'tile-open', key: `att-${x.id}`, title: name, 'aria-label': `Preview ${name}`, onclick: () => openLocal(x, `att-${x.id}`) },
+        video ? h('video', { key: `att-v-${x.id}`, keep: true, src: x.url, muted: true, preload: 'metadata', playsinline: true }) : h('img', { src: x.url, alt: '' }),
+        video ? h('span', { class: 'tile-play' }, icon('play')) : null
+      ),
+      remove
+    )
+  const ext = (name.includes('.') ? name.split('.').pop() : '').slice(0, 6).toUpperCase()
+  return h(
+    'span',
+    { class: 'tile file-card', title: name },
+    h('span', { class: 'file-card-icon' }, icon('file')),
+    h('span', { class: 'file-card-text' }, h('span', { class: 'file-card-name' }, name), h('span', { class: 'file-card-kind' }, [ext || 'File', fileSize(x.file.size)].join(' · '))),
+    remove
+  )
+}
+
+function fileSize(n) {
+  if (n < 1024) return `${n} B`
+  if (n < 1024 * 1024) return `${Math.round(n / 1024)} KB`
+  return `${(n / 1024 / 1024).toFixed(1)} MB`
+}
+
 function composer(placeholder, extra) {
   const key = draftKey()
   const field = 'compose:' + key
@@ -2358,15 +2432,7 @@ function composer(placeholder, extra) {
       ? h(
           'div',
           { class: 'attachments' },
-          files.map((x) =>
-            h(
-              'span',
-              { class: 'chip' },
-              icon('file'),
-              h('span', { class: 'chip-name' }, x.file.name || 'file'),
-              h('button', { class: 'chip-x', title: 'Remove', 'aria-label': `Remove ${x.file.name}`, disabled: S.sending, onclick: () => dropFile(key, x.id) }, icon('x'))
-            )
-          )
+          files.map((x) => attachmentTile(key, x))
         )
       : null,
     formatBar(field),
