@@ -21,8 +21,10 @@ declare module 'orca' {
     /** Profile pictures as data: URLs, up to 40 per call; people without one, or past the answer's
      *  size cap, are left out (ask again for those). */
     'avatars.get': { input: { teamId: string; ids: string[] }; output: { avatars: Record<string, string> } }
-    /** A thread: its parent first, then the replies. */
-    'thread.load': { input: { teamId: string; channel: string; ts: string }; output: HistoryPage }
+    /** A thread: its parent first, then the replies. `cached`: the copy the worker kept in memory,
+     *  without asking Slack (null when there is none). `poll`: only new replies are asked, unless
+     *  the thread was last read whole a minute ago or more (or something was written in its chat). */
+    'thread.load': { input: { teamId: string; channel: string; ts: string; cached?: boolean; poll?: boolean }; output: HistoryPage | null }
     /** `text` is already Slack-encoded (mentions as <@U…>, & < > escaped). */
     'message.send': {
       input: { teamId: string; channel: string; text: string; threadTs?: string; broadcast?: boolean }
@@ -54,8 +56,10 @@ declare module 'orca' {
     /** Searches every message the person can see in the workspace (search.messages), newest first. */
     'search.run': { input: { teamId: string; query: string; page?: number }; output: SearchPage }
     'ws.mute': { input: { teamId: string; muted: boolean }; output: { workspaces: Workspace[] } }
-    /** Threads you are in (you wrote in them, or are named), newest reply first, read or not. */
-    'threads.mine': { input: { teamId: string; fresh?: boolean }; output: { threads: ThreadItem[]; users: SlackUser[]; partial?: boolean } }
+    /** Threads you are in (you wrote in them, or are named), newest reply first, read or not.
+     *  `stale`: the list kept from before, answered at once; a new one loads, then threads.changed.
+     *  `kept`: the list just loaded, without asking Slack (after threads.changed). */
+    'threads.mine': { input: { teamId: string; fresh?: boolean; kept?: boolean }; output: { threads: ThreadItem[]; users: SlackUser[]; partial?: boolean; stale?: boolean } }
     /** Every item under New ('convs') or Thread ('threads') becomes read. */
     'activity.readAll': { input: { teamId: string; part: 'convs' | 'threads' }; output: { ok: true } }
     'thread.read': { input: { teamId: string; channel: string; threadTs: string; ts: string }; output: { ok: true } }
@@ -82,10 +86,12 @@ declare module 'orca' {
     'ws.changed': { workspaces: Workspace[] }
     /** A message was sent, edited or deleted from any panel: others refresh that conversation. */
     'conv.touched': { teamId: string; channel: string; threadTs: string | null }
-    /** A workspace's new activity changed (a search, or a read mark). */
-    'activity.changed': { activity: Activity; totals: Record<string, Totals> }
+    /** A workspace's new activity changed (a search, or a read mark). `recent` only when it changed. */
+    'activity.changed': { activity: Omit<Activity, 'recent'> & Partial<Pick<Activity, 'recent'>>; totals: Record<string, Totals> }
     /** A fresher team list than the one answered from the cache is ready: ask team.load again. */
     'team.changed': { teamId: string }
+    /** The Threads list loaded after a `stale` answer: ask threads.mine with `kept`. `error`: it failed. */
+    'threads.changed': { teamId: string; error?: string }
     /** A native notification was clicked: go to its chat (or thread). */
     'notify.open': { target: NotifyTarget }
   }

@@ -112,10 +112,18 @@ const ICONS = {
   thread: '<path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"/><path d="M8 12h8"/><path d="M8 8h5"/>'
 }
 
+/** Each icon is parsed once; a copy of it is drawn (a render draws many). */
+const iconMade = new Map()
 function icon(name, cls) {
-  const span = document.createElement('span')
-  span.innerHTML = `<svg viewBox="0 0 24 24"${cls ? ` class="${cls}"` : ''}>${ICONS[name]}</svg>`
-  return span.firstChild
+  const key = `${name} ${cls || ''}`
+  let made = iconMade.get(key)
+  if (!made) {
+    const span = document.createElement('span')
+    span.innerHTML = `<svg viewBox="0 0 24 24"${cls ? ` class="${cls}"` : ''}>${ICONS[name]}</svg>`
+    made = span.firstChild
+    iconMade.set(key, made)
+  }
+  return made.cloneNode(true)
 }
 
 // ---------- tiny DOM helper ----------
@@ -475,6 +483,7 @@ function go(nav) {
     if (nav.team !== S.nav.team || nav.channel !== S.nav.channel) {
       askedImgs.clear()
       reaskedImgs.clear()
+      avatarsReasked.clear()
     }
     // The controls leave the screen: so does the sound, also a clip still downloading.
     wantedAudio = null
@@ -506,7 +515,10 @@ async function run(work, quiet = false) {
   S.pending += 1
   if (!quiet) S.error = null
   lastCode = undefined
-  render()
+  // A quiet call (a poll) draws nothing itself: its caller draws when the answer changed.
+  if (!quiet) render()
+  const drawn = renders
+  const error = S.error
   try {
     return await work()
   } catch (e) {
@@ -517,17 +529,22 @@ async function run(work, quiet = false) {
     return undefined
   } finally {
     S.pending -= 1
-    render()
+    // Drawn meanwhile (with the spinner on), or an error to show: draw again.
+    if (!quiet || renders !== drawn || S.error !== error) render()
   }
 }
 
 const request = (name, input, options) => orca.plugin.request(name, input, options)
 
 function addUsers(teamId, users) {
-  if (!users?.length) return
+  if (!users?.length) return false
   const had = S.extra.get(teamId) ?? []
   const ids = new Set(had.map((u) => u.id))
-  S.extra.set(teamId, [...had, ...users.filter((u) => !ids.has(u.id))])
+  const added = users.filter((u) => !ids.has(u.id))
+  // The same people again: the list stays the same array, so ctxOf keeps its lookups.
+  if (added.length) S.extra.set(teamId, [...had, ...added])
+  // New people: their names replace ids on screen, so the caller draws again.
+  return added.length > 0
 }
 
 async function loadTeam(fresh = false, quiet = false) {
@@ -598,7 +615,8 @@ async function openActivity(item, from) {
   // you go to it from the thread.
   const key = convKey(item.channel)
   if (S.conv?.key !== key) S.conv = { key, channel: item.channel, messages: [], hasMore: false, loaded: false }
-  await openThread(item.threadTs, from)
+  // From the Threads list the row has the thread's first message: it shows at once.
+  await openThread(item.threadTs, from, item.root)
 }
 
 /** The DM with a person: the one in the list, or Slack opens a new one. */
@@ -660,6 +678,8 @@ async function connect(token) {
   if (!answer) return
   S.token = ''
   S.workspaces = answer.workspaces
+  // Maybe another person on the same workspace: no thread copy of the first one is shown.
+  for (const key of threadCache.keys()) if (key.startsWith(`${answer.workspace.teamId}:`)) dropCachedThread(key)
   void loadIcons()
   S.teams.delete(answer.workspace.teamId)
   switchTeam(answer.workspace.teamId)
@@ -725,19 +745,19 @@ async function showCached(conv) {
  */
 function single(work) {
   let running = null
-  /** null: no run asked meanwhile; else whether every caller asked to be quiet. */
+  /** null: no run asked meanwhile; else whether every caller asked to be quiet, and only polled. */
   let again = null
-  return (quiet = false) => {
+  return (quiet = false, poll = false) => {
     if (running) {
-      again = again === null ? quiet : again && quiet
+      again = again === null ? { quiet, poll } : { quiet: again.quiet && quiet, poll: again.poll && poll }
       return running
     }
     running = (async () => {
       try {
-        let next = quiet
+        let next = { quiet, poll }
         do {
           again = null
-          await work(next)
+          await work(next.quiet, next.poll)
           next = again
         } while (next !== null)
       } finally {
@@ -748,6 +768,15 @@ function single(work) {
   }
 }
 
+/** A fingerprint of a list of messages, all of what is drawn (texts, edits, reactions, files, link
+ *  previews, cards): a poll that brings the same list draws nothing. */
+function pageSig(messages) {
+  const t = JSON.stringify(messages)
+  let h = 0x811c9dc5
+  for (let i = 0; i < t.length; i++) h = Math.imul(h ^ t.charCodeAt(i), 0x01000193)
+  return `${t.length}:${h >>> 0}`
+}
+
 const refreshConv = single(async (quiet = false) => {
   const conv = S.conv
   if (!conv) return
@@ -756,7 +785,7 @@ const refreshConv = single(async (quiet = false) => {
   const first = !conv.fetched
   const answer = await run(() => request('history.load', { teamId, channel, ...(first ? { readMark: true } : {}) }), quiet)
   if (!answer || S.conv !== conv) return
-  addUsers(teamId, answer.users)
+  const people = addUsers(teamId, answer.users)
   if (first) {
     conv.fetched = true
     conv.lastRead = answer.lastRead ?? null
@@ -772,8 +801,13 @@ const refreshConv = single(async (quiet = false) => {
     // The list was replaced: a scroll position into the old one means nothing.
     if (conv.loaded) S.scroll = 'bottom'
   }
+  // The same page as last time (most polls): nothing to draw again.
+  const sig = `${pageSig(conv.messages)}:${conv.hasMore}`
+  const same = !first && !people && conv.loaded && !conv.cached && !merged.reset && sig === conv.sig
+  conv.sig = sig
+  conv.cached = false
   conv.loaded = true
-  render()
+  if (!same) render()
   markConvRead(conv)
 })
 
@@ -810,26 +844,81 @@ async function openBroadcast(m) {
   setTimeout(() => S.highlight?.ts === m.ts && Date.now() >= S.highlight.until && ((S.highlight = null), render()), 3100)
 }
 
-async function openThread(ts, from) {
+/**
+ * Threads read lately (key -> { messages, hasMore, size }), newest last: one opened again shows at
+ * once, marked `cached` (never read from), while Slack answers. At most 30, about 5 MB.
+ */
+const threadCache = new Map()
+const THREADS_CACHED = 30
+const THREAD_CACHE_BYTES = 5_000_000
+let threadCacheSize = 0
+function cacheThread(key, messages, hasMore) {
+  const size = JSON.stringify(messages).length
+  // One thread bigger than the whole cache is not kept.
+  dropCachedThread(key)
+  if (size > THREAD_CACHE_BYTES) return
+  threadCache.set(key, { messages, hasMore, size })
+  threadCacheSize += size
+  for (const [old, entry] of threadCache) {
+    if (threadCache.size <= THREADS_CACHED && threadCacheSize <= THREAD_CACHE_BYTES) break
+    threadCache.delete(old)
+    threadCacheSize -= entry.size
+  }
+}
+function dropCachedThread(key) {
+  const had = threadCache.get(key)
+  if (!had) return
+  threadCache.delete(key)
+  threadCacheSize -= had.size
+}
+
+/** `root`: the thread's first message when the caller has it (the chat, the Threads list): shown at once. */
+async function openThread(ts, from, root) {
   const conv = S.conv
   if (!conv) return
-  S.thread = { key: `${conv.key}:${ts}`, ts, messages: [], loaded: false }
+  const key = `${conv.key}:${ts}`
+  const first = root ?? conv.messages.find((m) => m.ts === ts && !m.pending)
+  const kept = threadCache.get(key)
+  S.thread = kept
+    ? { key, ts, messages: withLocal(key, kept.messages), hasMore: kept.hasMore, loaded: true, cached: true }
+    : { key, ts, messages: first ? [first] : [], loaded: false }
   S.scroll = 'bottom'
   go({ screen: 'thread', team: S.nav.team, channel: conv.channel, thread: ts, ...(from ? { from } : {}) })
+  if (!kept) void showCachedThread(S.thread)
   await refreshThread()
 }
 
-const refreshThread = single(async (quiet = false) => {
+/** The worker's copy of the thread (in its memory), shown while Slack answers; never read from. */
+async function showCachedThread(thread) {
+  const [teamId, channel, ts] = thread.key.split(':')
+  const page = await request('thread.load', { teamId, channel, ts, cached: true }).catch(() => null)
+  if (!page || S.thread !== thread || thread.loaded) return
+  thread.messages = withLocal(thread.key, page.messages)
+  thread.hasMore = page.hasMore
+  thread.loaded = true
+  thread.cached = true
+  S.scroll = 'bottom'
+  render()
+}
+
+/** `poll`: the 6 s poll, which asks the worker only for new replies (it reads the whole thread each minute). */
+const refreshThread = single(async (quiet = false, poll = false) => {
   const thread = S.thread
   if (!thread) return
   const [teamId, channel, ts] = thread.key.split(':')
-  const answer = await run(() => request('thread.load', { teamId, channel, ts }), quiet)
+  const answer = await run(() => request('thread.load', { teamId, channel, ts, ...(poll ? { poll: true } : {}) }), quiet)
   if (!answer || S.thread !== thread) return
-  addUsers(teamId, answer.users)
+  const people = addUsers(teamId, answer.users)
   thread.messages = withLocal(thread.key, answer.messages)
   thread.hasMore = answer.hasMore
+  // The same thread as last time (most polls): nothing to draw again.
+  const sig = `${pageSig(thread.messages)}:${thread.hasMore}`
+  const same = !people && thread.loaded && !thread.cached && sig === thread.sig
+  if (!same) cacheThread(thread.key, answer.messages, answer.hasMore)
+  thread.sig = sig
+  thread.cached = false
   thread.loaded = true
-  render()
+  if (!same) render()
   markThreadRead(thread)
 })
 
@@ -1292,9 +1381,12 @@ async function remove(m) {
   if (!answer) return render()
   if (S.nav.screen === 'thread') {
     if (m.ts === S.thread?.ts) {
+      // Not shown again from memory: opened again, it is read from Slack.
+      dropCachedThread(S.thread.key)
       // No replies: the thread is gone, from the Threads list too, before Back may show it. With
-      // replies Slack keeps it ("This message was deleted"), so it stays listed.
-      if (!S.thread.messages.some((x) => x.ts !== m.ts && !x.pending)) {
+      // replies Slack keeps it ("This message was deleted"), so it stays listed. Only a thread read
+      // from Slack tells (a copy, or replies still loading, may miss replies).
+      if (S.thread.loaded && !S.thread.cached && !S.thread.messages.some((x) => x.ts !== m.ts && !x.pending)) {
         deletedThreads.add(`${teamId}:${channel}:${m.ts}`)
         if (S.threadList?.items) S.threadList.items = S.threadList.items.filter((t) => !(t.channel === channel && t.threadTs === m.ts))
       }
@@ -1528,12 +1620,22 @@ function hue(id) {
 
 /** People whose picture was asked for, per workspace, so each is asked once. */
 const avatarAsked = new Set()
+/** At most this many pictures are kept; the oldest go first. */
+const AVATARS_SHOWN = 500
+/** Pictures pushed out, and those asked again on this screen: once each, never in a loop (a
+ *  members list of 1,000 people has more faces than the cache). */
+const avatarsGone = new Set()
+const avatarsReasked = new Set()
 /** "teamId:userId" keys waiting to be asked; each keeps its own workspace. */
 let avatarQueue = []
 
 function wantAvatar(teamId, id) {
   const key = `${teamId}:${id}`
-  if (avatarAsked.has(key)) return
+  if (avatarAsked.has(key)) {
+    if (!avatarsGone.has(key) || avatarsReasked.has(key)) return
+    avatarsReasked.add(key)
+    avatarsGone.delete(key)
+  }
   avatarAsked.add(key)
   avatarQueue.push(key)
   if (avatarQueue.length === 1) setTimeout(flushAvatars, 0)
@@ -1562,6 +1664,12 @@ async function flushAvatars() {
       // Left out only for the answer's size: ask again in the next round.
       const left = batch.filter((id) => !answer.avatars[id])
       for (const [id, data] of Object.entries(answer.avatars)) S.avatars.set(`${teamId}:${id}`, data)
+      // At most about 500 pictures: the oldest go (asked again once if drawn again on this screen).
+      for (const key of S.avatars.keys()) {
+        if (S.avatars.size <= AVATARS_SHOWN) break
+        S.avatars.delete(key)
+        avatarsGone.add(key)
+      }
       if (left.length && Object.keys(answer.avatars).length) for (const id of left) avatarAsked.delete(`${teamId}:${id}`)
       render()
     }
@@ -2806,15 +2914,21 @@ async function openThreads(fresh = false) {
   try {
     const answer = await request('threads.mine', { teamId, fresh }, { timeoutMs: 120_000 })
     if (seq !== threadsSeq || S.threadList?.teamId !== teamId) return
-    addUsers(teamId, answer.users)
-    // Slack was busy part-way: the list may miss some threads (not kept by the worker).
-    const items = answer.threads.filter((t) => !deletedThreads.has(`${teamId}:${t.channel}:${t.threadTs}`))
-    S.threadList = { teamId, items, loading: false, error: answer.partial ? 'Slack is busy: some threads may be missing. Refresh in a minute.' : null }
+    showThreads(teamId, answer)
   } catch (e) {
     if (seq !== threadsSeq || S.threadList?.teamId !== teamId) return
     S.threadList = { teamId, items: kept?.items ?? null, loading: false, error: e?.message || 'Threads did not load.' }
   }
   render()
+}
+
+/** A threads.mine answer on the list. `stale`: the list kept from before, a new one is loading
+ *  (threads.changed brings it), so the refresh button keeps turning. */
+function showThreads(teamId, answer) {
+  addUsers(teamId, answer.users)
+  // Slack was busy part-way: the list may miss some threads (not kept by the worker).
+  const items = answer.threads.filter((t) => !deletedThreads.has(`${teamId}:${t.channel}:${t.threadTs}`))
+  S.threadList = { teamId, items, loading: Boolean(answer.stale), error: answer.partial ? 'Slack is busy: some threads may be missing. Refresh in a minute.' : null }
 }
 
 function threadRow(t) {
@@ -2835,7 +2949,7 @@ function threadRow(t) {
   const fresh = (S.activity.get(S.nav.team)?.threads ?? []).find((x) => x.channel === t.channel && x.threadTs === t.threadTs)
   return h(
     'button',
-    { class: `activity thread-item${fresh ? ' unread' : ''}`, key: `t-${t.channel}-${t.threadTs}`, onclick: () => openActivity({ channel: t.channel, threadTs: t.threadTs }, 'threads') },
+    { class: `activity thread-item${fresh ? ' unread' : ''}`, key: `t-${t.channel}-${t.threadTs}`, onclick: () => openActivity({ channel: t.channel, threadTs: t.threadTs, root: t.root }, 'threads') },
     h('span', { class: 'kind' }, icon('thread')),
     h(
       'span',
@@ -3071,7 +3185,7 @@ function openSearch() {
   if (!S.workspaces?.length || !S.nav.team || S.nav.screen === 'add' || S.lightbox || S.forward) return
   jumpSeq++
   if (S.nav.screen !== 'search') {
-    S.search ??= { query: '', asked: '', inFlight: null, per: new Map(), loading: false, error: null }
+    S.search ??= { query: '', asked: '', inFlight: null, per: new Map(), perFor: '', loading: false, error: null }
     S.search.from = S.nav
     go({ screen: 'search', team: S.nav.team })
     void loadAllTeams()
@@ -3151,7 +3265,7 @@ async function switchTo(teamId, seq) {
 function searchLater() {
   clearTimeout(searchTimer)
   // search.messages is Slack's slow tier (about 20 a minute), shared with the activity poll.
-  searchTimer = setTimeout(() => void runSearch(), 1000)
+  searchTimer = setTimeout(() => void runSearch(), 500)
 }
 
 /** A workspace still to ask: more pages, or its last ask failed (asked again). */
@@ -3167,11 +3281,12 @@ async function runSearch(more = false) {
   const query = more ? s.asked : s.query.trim()
   if (!query) {
     searchSeq++
-    Object.assign(s, { asked: '', inFlight: null, per: new Map(), loading: false, error: null })
+    Object.assign(s, { asked: '', inFlight: null, per: new Map(), perFor: '', loading: false, error: null })
     return render()
   }
   if (!more && query === s.inFlight) return
-  if (!more && query === s.asked && !s.error) {
+  // `perFor`: the query whose results are on screen (a newer one shows its first results early).
+  if (!more && query === s.asked && !s.error && s.perFor === s.asked) {
     // Back to the query on screen while another is on its way: that answer must not replace these.
     if (s.inFlight) {
       searchSeq++
@@ -3191,32 +3306,39 @@ async function runSearch(more = false) {
   s.inFlight = more ? null : query
   s.error = null
   render()
-  const answers = await Promise.all(
-    teams.map(async (teamId) => {
-      const prev = more ? s.per.get(teamId) : null
-      try {
-        return { teamId, answer: await request('search.run', { teamId, query, page: prev ? prev.page + 1 : 1 }) }
-      } catch (error) {
-        return { teamId, error: error?.message || 'Search failed.' }
-      }
-    })
-  )
-  if (seq !== searchSeq || S.search !== s) return
   const per = more ? s.per : new Map()
-  for (const { teamId, answer, error } of answers) {
+  // Each workspace's results show as soon as they come, not when the slowest one answers.
+  const take = ({ teamId, answer, error }) => {
     const prev = per.get(teamId)
     if (error) {
       // A failed "More results" keeps what that workspace already gave.
       per.set(teamId, { hits: prev?.hits ?? [], total: prev?.total ?? 0, page: prev?.page ?? 0, pages: prev?.pages ?? 0, error })
-      continue
+      return
     }
     addUsers(teamId, answer.users)
     const seen = new Set((prev?.hits ?? []).map((x) => `${x.channel}:${x.ts}`))
     const fresh = answer.hits.filter((x) => !seen.has(`${x.channel}:${x.ts}`)).map((x) => ({ ...x, team: teamId }))
     per.set(teamId, { hits: [...(prev?.hits ?? []), ...fresh], total: answer.total, page: answer.page, pages: answer.pages, error: null })
   }
+  const answers = await Promise.all(
+    teams.map(async (teamId) => {
+      const prev = more ? s.per.get(teamId) : null
+      let out
+      try {
+        out = { teamId, answer: await request('search.run', { teamId, query, page: prev ? prev.page + 1 : 1 }) }
+      } catch (error) {
+        out = { teamId, error: error?.message || 'Search failed.' }
+      }
+      if (seq !== searchSeq || S.search !== s) return out
+      take(out)
+      Object.assign(s, { per, perFor: query })
+      render()
+      return out
+    })
+  )
+  if (seq !== searchSeq || S.search !== s) return
   if (!more && answers.every((x) => x.error)) s.error = answers[0].error
-  Object.assign(s, { per, asked: query, loading: false, inFlight: null })
+  Object.assign(s, { per, perFor: query, asked: query, loading: false, inFlight: null })
   render()
   // "More" or a retry clicked while a new query waited for its pause: that query still runs.
   if (more && s.query.trim() && s.query.trim() !== s.asked) searchLater()
@@ -3470,8 +3592,11 @@ function threadScreen() {
     iconButton('external', 'Open in Slack', () => open(archiveUrl(ws()?.url, S.nav.channel, S.nav.thread, S.nav.thread)))
   ]
   const body = []
-  if (!thread?.loaded) body.push(h('div', { class: 'skeleton' }), h('div', { class: 'skeleton' }))
-  else {
+  if (!thread?.loaded) {
+    // The thread's first message is known already: it shows while the replies come.
+    if (thread?.messages[0]) body.push(message(thread.messages[0], null, { inThread: true }))
+    body.push(h('div', { class: 'skeleton' }), h('div', { class: 'skeleton' }))
+  } else {
     const [parent, ...replies] = thread.messages
     if (parent) body.push(message(parent, null, { inThread: true }))
     if (thread.hasMore) body.push(h('div', { class: 'start' }, 'Earlier replies are left out here: open the thread in Slack for all of them.'))
@@ -3515,8 +3640,11 @@ function screen() {
 }
 
 let lastScreen = ''
+/** How many times the page was drawn: a quiet run() draws again only when someone drew meanwhile. */
+let renders = 0
 
 function render() {
+  renders += 1
   const active = document.activeElement
   const key = active && active.dataset ? active.dataset.k : undefined
   const sel = key && 'selectionStart' in active ? [active.selectionStart, active.selectionEnd] : null
@@ -3721,7 +3849,7 @@ setInterval(async () => {
   if (polling || document.visibilityState !== 'visible' || S.pending || S.editing || Date.now() < pollPausedUntil) return
   polling = true
   try {
-    if (S.nav.screen === 'thread' && S.thread?.loaded) await refreshThread(true)
+    if (S.nav.screen === 'thread' && S.thread?.loaded) await refreshThread(true, true)
     else if (S.nav.screen === 'conv' && S.conv?.loaded) await refreshConv(true)
   } finally {
     polling = false
@@ -3736,7 +3864,8 @@ document.addEventListener('visibilitychange', () => {
 })
 
 orca.plugin.on('activity.changed', ({ activity, totals }) => {
-  S.activity.set(activity.teamId, activity)
+  // `recent` comes only when it changed: keep the one we have.
+  S.activity.set(activity.teamId, activity.recent ? activity : { ...activity, recent: S.activity.get(activity.teamId)?.recent ?? {} })
   S.totals = totals
   // The open conversation is being read: its new messages are not "new" for you.
   if (S.nav.screen === 'conv' && S.conv?.loaded && activity.teamId === S.nav.team && activity.convs.some((x) => x.channel === S.nav.channel)) {
@@ -3754,6 +3883,23 @@ orca.plugin.on('team.changed', async ({ teamId }) => {
   render()
 })
 
+// The Threads list loaded after an answer from the kept copy: show it, if that list is still open.
+orca.plugin.on('threads.changed', async ({ teamId, error }) => {
+  if (S.threadList?.teamId !== teamId || !S.threadList.loading) return
+  // This answer replaces one still on its way (the kept list may come after this event); a load
+  // started meanwhile (Refresh) wins over it.
+  const seq = ++threadsSeq
+  if (error) {
+    S.threadList = { ...S.threadList, loading: false, error }
+    return render()
+  }
+  const answer = await request('threads.mine', { teamId, kept: true }, { timeoutMs: 120_000 }).catch(() => null)
+  if (seq !== threadsSeq || S.threadList?.teamId !== teamId) return
+  if (answer) showThreads(teamId, answer)
+  else S.threadList = { ...S.threadList, loading: false }
+  render()
+})
+
 // A native notification was clicked: Orca is in front, go to that chat.
 orca.plugin.on('notify.open', async ({ target }) => {
   await openTarget(target)
@@ -3765,6 +3911,7 @@ orca.plugin.on('notify.open', async ({ target }) => {
 orca.plugin.on('ws.changed', ({ workspaces }) => {
   for (const id of S.teams.keys()) if (!workspaces.some((w) => w.teamId === id)) S.teams.delete(id)
   for (const id of ctxMemo.keys()) if (!workspaces.some((w) => w.teamId === id)) ctxMemo.delete(id)
+  for (const key of threadCache.keys()) if (!workspaces.some((w) => key.startsWith(`${w.teamId}:`))) dropCachedThread(key)
   setWorkspaces(workspaces)
   // A workspace connected now gets its emoji analysis too.
   void seedEmojiUsage()

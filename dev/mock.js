@@ -120,7 +120,14 @@ const answers = {
       ids.filter((id) => id === 'U2' || id === 'U3').map((id) => [id, 'data:image/svg+xml;base64,' + btoa(`<svg xmlns="http://www.w3.org/2000/svg" width="72" height="72"><rect width="72" height="72" fill="${id === 'U2' ? '#c07a3a' : '#6a4fb0'}"/><circle cx="36" cy="28" r="14" fill="#f3d9c4"/><rect x="14" y="48" width="44" height="30" rx="14" fill="#f3d9c4"/></svg>`)])
     )
   }),
-  'thread.load': ({ ts: t }) => ({ messages: threads[t] ?? [], hasMore: false, users: [] }),
+  // As the worker: a thread read before is kept in memory, answered with `cached` without Slack.
+  'thread.load': ({ ts: t, cached, poll }) => {
+    const kept = (window.__keptThreads ||= new Set())
+    if (cached) return kept.has(t) ? { messages: (threads[t] ?? []).slice(), hasMore: false, users: [] } : null
+    kept.add(t)
+    if (poll) window.__threadPolls = (window.__threadPolls || 0) + 1
+    return { messages: (threads[t] ?? []).slice(), hasMore: false, users: [] }
+  },
   'message.send': (p) => {
     const msg = m(`${now}.${String(900 + ++n).padStart(6, '0')}`, 'U1', p.text, p.threadTs ? { threadTs: p.threadTs } : {})
     window.__sent = (window.__sent || []).concat([p])
@@ -152,11 +159,19 @@ const answers = {
     return { workspaces }
   },
   // As the worker: threads you are in, newest reply first.
-  'threads.mine': ({ teamId }) => {
+  // Asked again (not `kept`), the list kept from before answers at once (`stale`), and
+  // threads.changed follows when the new one is ready.
+  'threads.mine': ({ teamId, kept }) => {
     window.__threadsAsked = (window.__threadsAsked || 0) + 1
     if (teamId !== 'T1') return { threads: [], users: [] }
     const root = history.C2[5]
-    return { threads: [{ channel: 'C2', channelName: 'web-dev', kind: 'channel', threadTs: root.ts, root, replyCount: 2, latestReply: ts(30), replyUsers: ['U2', 'U1'] }], users: [] }
+    const list = { threads: [{ channel: 'C2', channelName: 'web-dev', kind: 'channel', threadTs: root.ts, root, replyCount: 2, latestReply: ts(30), replyUsers: ['U2', 'U1'] }], users: [] }
+    if (!kept && (window.__threadsLoaded = (window.__threadsLoaded || 0) + 1) > 1) {
+      setTimeout(() => window.orca.__emit('threads.changed', { teamId }), 300)
+      return { ...list, stale: true }
+    }
+    if (kept) window.__threadsKept = (window.__threadsKept || 0) + 1
+    return list
   },
   'activity.readAll': ({ part }) => ((activity.T1[part] = []), (window.__readAll = (window.__readAll || []).concat([part])), { ok: true }),
   // As search.messages: every message of T1 with the words, newest first; a reply carries its thread.

@@ -62,6 +62,16 @@ const CHUNKS_MAX = 512
 /** Orca caps an answer at 1 MiB: a page of messages is shortened to stay under this. */
 const PAGE_MAX_BYTES = 900_000
 const SHORT_TEXT = 4_000
+/** Storage writes wait this long and go once per key: a chat polled every 6 s writes at most this often. */
+const WRITE_MS = 4_000
+/** Threads kept in memory (not on disk), so one opened again shows at once. */
+const THREADS_KEPT = 20
+/** A thread poll asks only for new replies; this often it reads the whole thread again (edits, deletes). */
+const THREAD_FULL_MS = 60_000
+/** Read marks older than this are dropped: the activity search looks two days back only. */
+const MARK_MAX_MS = 14 * 24 * 60 * 60_000
+/** People found by users.info, and ids Slack does not know, kept per worker life at most. */
+const PEOPLE_KEPT = 2000
 
 type Fail = Error & { code?: string; slack?: string }
 
@@ -485,6 +495,54 @@ export function compute(
   return { convs: [...convs.values()].sort(newest).slice(0, 40), threads: [...threads.values()].sort(newest).slice(0, 25), alerts }
 }
 
+/** Drops read marks older than `maxMs` (by the message time): the state stays small. In place. */
+export function pruneMarks(state: ActivityState, now = Date.now(), maxMs = MARK_MAX_MS): ActivityState {
+  const since = (now - maxMs) / 1000
+  for (const marks of [state.seen, state.threadSeen])
+    for (const [k, ts] of Object.entries(marks)) if (!isTs(ts) || Number(ts.split('.')[0]) < since) delete marks[k]
+  return state
+}
+
+/** Two lists of activity items alike, field by field (cheaper than JSON.stringify on every search). */
+export function sameItems(a: ActivityItem[], b: ActivityItem[]): boolean {
+  if (a.length !== b.length) return false
+  for (let i = 0; i < a.length; i++) {
+    const x = a[i]
+    const y = b[i]
+    if (x.channel !== y.channel || x.threadTs !== y.threadTs || x.count !== y.count || x.mention !== y.mention || x.latestTs !== y.latestTs) return false
+    if (x.preview.user !== y.preview.user || x.preview.botName !== y.preview.botName || x.preview.text !== y.preview.text) return false
+  }
+  return true
+}
+
+/** Two flat records of strings alike. */
+export function sameRecord(a: Record<string, string>, b: Record<string, string>): boolean {
+  const keys = Object.keys(a)
+  if (keys.length !== Object.keys(b).length) return false
+  for (const k of keys) if (a[k] !== b[k]) return false
+  return true
+}
+
+/** A short hash of a string (FNV-1a), to tell a changed answer from the same one. */
+export function hashOf(text: string): string {
+  let h = 0x811c9dc5
+  for (let i = 0; i < text.length; i++) {
+    h ^= text.charCodeAt(i)
+    h = Math.imul(h, 0x01000193)
+  }
+  return `${text.length}:${(h >>> 0).toString(36)}`
+}
+
+/**
+ * New replies (from conversations.replies with `oldest`) added to the thread kept: Slack may or may
+ * not send the parent again, and only replies after the last one kept are added.
+ */
+export function mergeReplies(kept: SlackMessage[], fresh: SlackMessage[], threadTs: string): SlackMessage[] {
+  const last = kept[kept.length - 1]?.ts ?? threadTs
+  const added = fresh.filter((m) => m.ts !== threadTs && cmpTs(m.ts, last) > 0)
+  return added.length ? [...kept, ...added] : kept
+}
+
 /** What the notification text needs from panel/logic.js: the panel's own reading of Slack text. */
 export type TextLogic = {
   indexTeam(team: { users: SlackUser[]; convs: Conv[]; selfId: string }): unknown
@@ -680,11 +738,18 @@ let testNotify: NotifierOptions | null = null
 export function useNotifyOptions(options: NotifierOptions | null): void {
   testNotify = options
 }
-export function deactivate(): void {
+/** Writes the storage keys still waiting (see `later` in activate). */
+let pendingWrites: (() => Promise<void>) | null = null
+export async function flushWrites(): Promise<void> {
+  await pendingWrites?.()
+}
+export async function deactivate(): Promise<void> {
   stopLoop?.()
   stopLoop = null
   stopNotifier?.()
   stopNotifier = null
+  // What waits to be written goes now: the next start reads it.
+  await flushWrites()
 }
 
 export default function activate(orca: OrcaWorkerApi): void {
@@ -693,18 +758,59 @@ export default function activate(orca: OrcaWorkerApi): void {
   stopNotifier?.()
   stopNotifier = () => notifier.dispose()
   const teams = new Map<string, TeamData>()
-  const loading = new Map<string, Promise<TeamData>>()
+  const loading = new Map<string, Promise<{ data: TeamData; changed: boolean }>>()
   /** Rises on every connect and disconnect of a workspace: a load that started before is dropped. */
   const generation = new Map<string, number>()
   const bump = (teamId: string) => {
     generation.set(teamId, (generation.get(teamId) ?? 0) + 1)
     // The next team.load starts afresh instead of joining a load that will now fail.
     loading.delete(teamId)
+    // A new token (or none) is read again from where it is kept.
+    tokens.delete(teamId)
   }
   /** People users.info found, per workspace, kept even when the team list is not cached. */
   const seen = new Map<string, Map<string, SlackUser>>()
   /** Ids Slack says do not exist: asked once per worker life, not on every poll. */
   const unknown = new Set<string>()
+
+  // ---------- storage writes: once per key, a few seconds later ----------
+
+  /** Keys waiting to be written, with how to get their value then (undefined: write nothing). */
+  const dirty = new Map<string, () => unknown | Promise<unknown>>()
+  let writeTimer: ReturnType<typeof setTimeout> | null = null
+  /** Writes one after the other, so a flush never runs beside a timed one. */
+  let writing: Promise<void> = Promise.resolve()
+  /** Marks a key to write: the answer to the panel does not wait for the disk. */
+  function later(key: string, value: () => unknown | Promise<unknown>): void {
+    dirty.set(key, value)
+    if (writeTimer) return
+    writeTimer = setTimeout(() => void flush(), WRITE_MS)
+    ;(writeTimer as unknown as { unref?: () => void }).unref?.()
+  }
+  function flush(): Promise<void> {
+    if (writeTimer) clearTimeout(writeTimer)
+    writeTimer = null
+    const batch = [...dirty]
+    dirty.clear()
+    writing = writing.then(async () => {
+      for (const [key, value] of batch) {
+        try {
+          const v = await value()
+          if (v !== undefined) await orca.storage.set(key, v as never)
+        } catch (e) {
+          orca.log(`${key} not saved: ${(e as Error).message}`)
+        }
+      }
+    })
+    return writing
+  }
+  /** A workspace removed: what waits to be written for it is dropped. */
+  function dropWrites(teamId: string): void {
+    for (const key of dirty.keys()) if (key.endsWith(`.${teamId}`)) dirty.delete(key)
+  }
+  // An earlier worker's waiting writes go first.
+  void pendingWrites?.()
+  pendingWrites = flush
 
   async function useKeychain(): Promise<boolean> {
     try {
@@ -717,20 +823,46 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   /** Muted workspaces, as last read from the list (the status bar counts without waiting for storage). */
   const mutedTeams = new Set<string>()
-  async function list(): Promise<Workspace[]> {
-    const stored = await orca.storage.get(LIST_KEY)
-    const all = Array.isArray(stored) ? (stored as unknown as Workspace[]) : []
+  /** The workspace list, read from storage once; ws.connect, ws.mute and ws.disconnect set it. */
+  let workspaceList: Promise<Workspace[]> | null = null
+  function setList(all: Workspace[]): void {
+    workspaceList = Promise.resolve(all)
     mutedTeams.clear()
     for (const w of all) if (w.muted) mutedTeams.add(w.teamId)
-    return all
+  }
+  async function list(): Promise<Workspace[]> {
+    if (!workspaceList) {
+      const read = orca.storage.get(LIST_KEY).then((stored) => {
+        const all = Array.isArray(stored) ? (stored as unknown as Workspace[]) : []
+        // Set meanwhile by a connect: that one is newer.
+        if (workspaceList === read) setList(all)
+        return all
+      })
+      workspaceList = read
+      // A failed read is asked again next time.
+      read.catch(() => workspaceList === read && (workspaceList = null))
+    }
+    return workspaceList
+  }
+  /** Saves the list and keeps it in memory. */
+  async function saveList(all: Workspace[]): Promise<void> {
+    await orca.storage.set(LIST_KEY, all as unknown as never)
+    setList(all)
   }
 
+  /** Tokens read once per connect (bump() forgets them). */
+  const tokens = new Map<string, string>()
   async function token(teamId: string): Promise<string> {
     if (!isId(teamId)) throw fail('invalid_params', 'Unknown workspace.')
     const ws = (await list()).find((w) => w.teamId === teamId)
     if (!ws) throw fail('not_permitted', 'This workspace is not connected.')
+    const known = tokens.get(teamId)
+    if (known) return known
+    const started = generation.get(teamId) ?? 0
     const value = ws.storedIn === 'keychain' ? await orca.secrets.get(tokenKey(teamId)) : await orca.storage.get(tokenKey(teamId))
     if (typeof value !== 'string' || !value) throw fail('not_permitted', `No token kept for ${ws.name}. Connect it again.`)
+    // A connect or disconnect meanwhile: this token may be the old one, so it is not kept.
+    if ((generation.get(teamId) ?? 0) === started) tokens.set(teamId, value)
     return value
   }
 
@@ -738,11 +870,16 @@ export default function activate(orca: OrcaWorkerApi): void {
     return workspaces.find((w) => w.teamId === teamId)?.userId ?? ''
   }
 
-  function loadTeam(teamId: string): Promise<TeamData> {
+  /** A hash of each workspace's channels and people, to tell a reload that changed nothing. */
+  const teamHashes = new Map<string, string>()
+  const teamHash = (t: TeamData) => hashOf(JSON.stringify([t.selfId, t.convs, t.users]))
+
+  /** `changed`: the channels or people differ from the copy kept before (or there was none). */
+  function loadTeamFull(teamId: string): Promise<{ data: TeamData; changed: boolean }> {
     const running = loading.get(teamId)
     if (running) return running
     // Declared first: the finally below compares against it.
-    let work!: Promise<TeamData>
+    let work!: Promise<{ data: TeamData; changed: boolean }>
     work = (async () => {
       try {
         const started = generation.get(teamId) ?? 0
@@ -759,10 +896,15 @@ export default function activate(orca: OrcaWorkerApi): void {
           users: users.map(toUser),
           loadedAt: Date.now()
         }
+        const before = teams.get(teamId)
+        const hash = teamHash(data)
+        const changed = !before || (teamHashes.get(teamId) ?? teamHash(before)) !== hash
+        teamHashes.set(teamId, hash)
         teams.set(teamId, data)
         // Kept for the next start: the panel shows it at once and refreshes in the background.
-        orca.storage.set(`team.${teamId}`, data as unknown as never).catch((e) => orca.log(`team cache not saved: ${(e as Error).message}`))
-        return data
+        // The same list again is not written (only its load time would change).
+        if (changed) orca.storage.set(`team.${teamId}`, data as unknown as never).catch((e) => orca.log(`team cache not saved: ${(e as Error).message}`))
+        return { data, changed }
       } finally {
         // A load dropped by bump() must not remove the newer one that replaced it.
         if (loading.get(teamId) === work) loading.delete(teamId)
@@ -771,6 +913,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     loading.set(teamId, work)
     return work
   }
+  const loadTeam = (teamId: string): Promise<TeamData> => loadTeamFull(teamId).then((r) => r.data)
 
   /** People a page mentions or shows who are not in the cached team list: users.info each. */
   async function missingUsers(teamId: string, key: string, messages: SlackMessage[]): Promise<SlackUser[]> {
@@ -798,6 +941,15 @@ export default function activate(orca: OrcaWorkerApi): void {
         }
       })
     )
+    // Both stay small in a long worker life: the oldest go first.
+    for (const id of found.keys()) {
+      if (found.size <= PEOPLE_KEPT) break
+      found.delete(id)
+    }
+    for (const id of unknown) {
+      if (unknown.size <= PEOPLE_KEPT) break
+      unknown.delete(id)
+    }
     return missing.map((id) => found.get(id)).filter((u): u is SlackUser => u !== undefined)
   }
 
@@ -836,7 +988,10 @@ export default function activate(orca: OrcaWorkerApi): void {
       histories.delete(workspace.teamId)
       avatars.delete(workspace.teamId)
       recents.delete(workspace.teamId)
-      for (const k of ['activity', 'team', 'history', 'avatars', 'recent']) await orca.storage.delete(`${k}.${workspace.teamId}`)
+      myThreads.delete(workspace.teamId)
+      forgetThreads(workspace.teamId)
+      dropWrites(workspace.teamId)
+      for (const k of ['activity', 'team', 'history', 'avatars', 'recent', 'threads']) await orca.storage.delete(`${k}.${workspace.teamId}`)
     }
     // A new token may have team:read now: look for the logo again.
     teamIcons.delete(workspace.teamId)
@@ -845,8 +1000,9 @@ export default function activate(orca: OrcaWorkerApi): void {
     // A new token for the same workspace keeps it muted.
     if (before?.muted && before.userId === workspace.userId) workspace.muted = true
     const workspaces = [...others, workspace]
-    await orca.storage.set(LIST_KEY, workspaces as unknown as never)
+    await saveList(workspaces)
     teams.delete(workspace.teamId)
+    teamHashes.delete(workspace.teamId)
     orca.panels.post('ws.changed', { workspaces })
     orca.log(`connected ${workspace.name}, token kept in ${workspace.storedIn}`)
     return { workspace, workspaces }
@@ -857,8 +1013,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     const now = await list()
     if (!now.some((w) => w.teamId === teamId)) throw fail('not_found', 'Unknown workspace.')
     const workspaces = now.map((w) => (w.teamId === teamId ? { ...w, muted } : w))
-    await orca.storage.set(LIST_KEY, workspaces as unknown as never)
-    await list()
+    await saveList(workspaces)
     orca.panels.post('ws.changed', { workspaces })
     void updateBadge()
     return { workspaces }
@@ -872,14 +1027,17 @@ export default function activate(orca: OrcaWorkerApi): void {
     await orca.secrets.delete(tokenKey(teamId)).catch(() => undefined)
     await orca.storage.delete(tokenKey(teamId))
     const workspaces = (await list()).filter((w) => w.teamId !== teamId)
-    await orca.storage.set(LIST_KEY, workspaces as unknown as never)
+    await saveList(workspaces)
     teams.delete(teamId)
+    teamHashes.delete(teamId)
     forget(teamId)
     histories.delete(teamId)
     avatars.delete(teamId)
     teamIcons.delete(teamId)
     recents.delete(teamId)
-    for (const k of ['activity', 'team', 'history', 'avatars', 'teamicon', 'recent']) await orca.storage.delete(`${k}.${teamId}`)
+    forgetThreads(teamId)
+    dropWrites(teamId)
+    for (const k of ['activity', 'team', 'history', 'avatars', 'teamicon', 'recent', 'threads']) await orca.storage.delete(`${k}.${teamId}`)
     orca.panels.post('ws.changed', { workspaces })
     return { workspaces }
   })
@@ -906,8 +1064,9 @@ export default function activate(orca: OrcaWorkerApi): void {
     if (cached) {
       // An old copy answers now. A small event says a fresh one is ready (an event is capped at
       // 256 KiB, a team is not): the panel asks team.load again, answered from memory.
-      void loadTeam(teamId)
-        .then(() => orca.panels.post('team.changed', { teamId }))
+      // The same list again: nothing to tell.
+      void loadTeamFull(teamId)
+        .then(({ changed }) => changed && orca.panels.post('team.changed', { teamId }))
         .catch((e) => orca.log(`team refresh ${teamId}: ${(e as Error).message}`))
       return forPanel(cached)
     }
@@ -941,9 +1100,11 @@ export default function activate(orca: OrcaWorkerApi): void {
     cache[channel] = { messages: page.messages, hasMore: page.hasMore, at: Date.now() }
     const order = Object.entries(cache).sort((a, b) => b[1].at - a[1].at)
     for (const [old] of order.slice(HISTORY_KEPT)) delete cache[old]
-    if (!(await list()).some((w) => w.teamId === teamId)) return
-    await orca.storage.set(`history.${teamId}`, cache as unknown as never).catch((e) => orca.log(`history cache not saved: ${(e as Error).message}`))
+    later(`history.${teamId}`, async () => ((await connected(teamId)) ? cache : undefined))
   }
+
+  /** Still in the list: a write for a workspace removed meanwhile is dropped. */
+  const connected = async (teamId: string) => (await list()).some((w) => w.teamId === teamId)
 
   /**
    * Where the person had read up to before opening a chat: the plugin's mark, Slack's (from the
@@ -1107,15 +1268,62 @@ export default function activate(orca: OrcaWorkerApi): void {
     return { avatars: out }
   })
 
-  orca.panels.handle('thread.load', async ({ teamId, channel, ts }): Promise<HistoryPage> => {
+  /**
+   * The last threads read, in memory only (newest last): a thread opened again shows at once, and a
+   * poll asks Slack only for the replies after the last one. `fullAt`: when it was last read whole.
+   */
+  const threadMem = new Map<string, { messages: SlackMessage[]; hasMore: boolean; fullAt: number }>()
+  const threadMemKey = (teamId: string, channel: string, ts: string) => `${teamId}:${channel}:${ts}`
+  function keepThread(k: string, entry: { messages: SlackMessage[]; hasMore: boolean; fullAt: number }): void {
+    threadMem.delete(k)
+    threadMem.set(k, entry)
+    for (const old of threadMem.keys()) {
+      if (threadMem.size <= THREADS_KEPT) break
+      threadMem.delete(old)
+    }
+  }
+  /** A disconnected workspace keeps no thread in memory. */
+  function forgetThreads(teamId: string): void {
+    for (const k of threadMem.keys()) if (k.startsWith(`${teamId}:`)) threadMem.delete(k)
+  }
+
+  /** Something was written in a chat: its threads are read whole at the next poll, and panels are told. */
+  function touched(teamId: string, channel: string, threadTs: string | null): void {
+    for (const [k, entry] of threadMem) if (k.startsWith(`${teamId}:${channel}:`)) entry.fullAt = 0
+    orca.panels.post('conv.touched', { teamId, channel, threadTs })
+  }
+
+  orca.panels.handle('thread.load', async ({ teamId, channel, ts, cached, poll }): Promise<HistoryPage | null> => {
     if (!isId(channel) || !isTs(ts)) throw fail('invalid_params', 'Unknown thread.')
+    // A connect meanwhile (maybe another person): what this read finds is not kept.
+    const gen = generation.get(teamId) ?? 0
     const key = await token(teamId)
-    const raw = await paged(key, 'conversations.replies', 'messages', { channel, ts, limit: 200 }, 5)
+    const k = threadMemKey(teamId, channel, ts)
+    const kept = threadMem.get(k)
+    if (cached) return kept ? { messages: kept.messages, hasMore: kept.hasMore, users: [] } : null
     const selfId = selfOf(teamId, await list())
+    // A poll asks only for what came after the last reply; every minute (and after a write) the
+    // whole thread, so edits, deletes and reactions show too.
+    if (poll && kept?.messages.length && Date.now() - kept.fullAt < THREAD_FULL_MS) {
+      const last = kept.messages[kept.messages.length - 1].ts
+      // `oldest` alone leaves out the message at `last`; Slack may still send the parent first.
+      const raw = await paged(key, 'conversations.replies', 'messages', { channel, ts, oldest: last, limit: 200 }, 5)
+      const fresh = raw.map((m) => toMessage(m, selfId))
+      const merged = mergeReplies(kept.messages, fresh, ts)
+      if (merged === kept.messages) return { messages: kept.messages, hasMore: kept.hasMore, users: [] }
+      const fit = fitPage(merged, true)
+      const entry = { messages: fit, hasMore: kept.hasMore || fit.length < merged.length, fullAt: kept.fullAt }
+      // Read whole meanwhile (or dropped): that copy wins, this one is not kept.
+      if (threadMem.get(k) === kept && (generation.get(teamId) ?? 0) === gen) keepThread(k, entry)
+      return { messages: entry.messages, hasMore: entry.hasMore, users: await missingUsers(teamId, key, merged.slice(kept.messages.length)) }
+    }
+    const raw = await paged(key, 'conversations.replies', 'messages', { channel, ts, limit: 200 }, 5)
     const messages = raw.map((m) => toMessage(m, selfId))
     const fit = fitPage(messages, true)
     // `hasMore` on a thread: earlier replies were left out to fit (the panel says to open Slack).
-    return { messages: fit, hasMore: fit.length < messages.length, users: await missingUsers(teamId, key, messages) }
+    const hasMore = fit.length < messages.length
+    if ((await connected(teamId)) && (generation.get(teamId) ?? 0) === gen) keepThread(k, { messages: fit, hasMore, fullAt: Date.now() })
+    return { messages: fit, hasMore, users: await missingUsers(teamId, key, messages) }
   })
 
   orca.panels.handle('message.send', async ({ teamId, channel, text, threadTs, broadcast }) => {
@@ -1130,7 +1338,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       reply_broadcast: threadTs && broadcast ? true : undefined
     })
     const message = toMessage(raw.message ?? { ts: raw.ts, text: body, user: selfOf(teamId, await list()) }, '')
-    orca.panels.post('conv.touched', { teamId, channel, threadTs: threadTs ?? null })
+    touched(teamId, channel, threadTs ?? null)
     return { message }
   })
 
@@ -1141,7 +1349,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     const raw = await slack(key, 'chat.update', { channel, ts, text: body })
     const self = selfOf(teamId, await list())
     const message = toMessage({ ts, user: self, ...(raw.message ?? {}), text: raw.text ?? body, edited: { ts: raw.ts } }, self)
-    orca.panels.post('conv.touched', { teamId, channel, threadTs: message.threadTs })
+    touched(teamId, channel, message.threadTs)
     return { message }
   })
 
@@ -1164,7 +1372,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       if (!isId(target)) throw fail('action_failed', 'Slack did not open the conversation.')
     }
     const raw = await slack(key, 'chat.postMessage', { channel: target, text: note ? `${note}\n${link}` : link, unfurl_links: true })
-    orca.panels.post('conv.touched', { teamId, channel: target, threadTs: null })
+    touched(teamId, target, null)
     return { channel: target, ts: String(raw.ts ?? '') }
   })
 
@@ -1254,7 +1462,10 @@ export default function activate(orca: OrcaWorkerApi): void {
     // Slack keeps the thread, "This message was deleted").
     const kept = myThreads.get(teamId)
     if (kept) kept.answer = { ...kept.answer, threads: kept.answer.threads.filter((t) => !(t.channel === channel && t.threadTs === ts && !t.replyCount)) }
-    orca.panels.post('conv.touched', { teamId, channel, threadTs: null })
+    if (kept && !kept.answer.partial) saveThreads(teamId, kept.answer, kept.at)
+    // A deleted thread start is read again from Slack, not shown from memory.
+    threadMem.delete(threadMemKey(teamId, channel, ts))
+    touched(teamId, channel, null)
     return { ok: true as const }
   })
 
@@ -1306,8 +1517,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       for (const [channel] of entries.slice(RECENT_KEPT)) delete recent[channel]
       changed = true
     }
-    if (changed && (await list()).some((w) => w.teamId === teamId))
-      await orca.storage.set(`recent.${teamId}`, recent as unknown as never).catch((e) => orca.log(`recent not saved: ${(e as Error).message}`))
+    if (changed) later(`recent.${teamId}`, async () => ((await connected(teamId)) ? recent : undefined))
   }
   /** Muted channels per workspace, kept in storage (also across a disconnect, like favourites). */
   const muteds = new Map<string, Promise<string[]>>()
@@ -1330,6 +1540,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     states.delete(teamId)
     lastTeamReload.delete(teamId)
     lastHits.delete(teamId)
+    searched.delete(teamId)
     activities.delete(teamId)
     slackRead.delete(teamId)
     queryForm.delete(teamId)
@@ -1368,9 +1579,15 @@ export default function activate(orca: OrcaWorkerApi): void {
     return state
   }
 
-  async function saveState(teamId: string): Promise<void> {
+  /** Marks the state to write (a few seconds later); old read marks are dropped then. */
+  function saveState(teamId: string): void {
     const state = states.get(teamId)
-    if (state) await orca.storage.set(stateKey(teamId), (await state) as unknown as never)
+    if (!state) return
+    later(stateKey(teamId), async () => {
+      // Forgotten meanwhile (a disconnect): this state is not written back.
+      if (states.get(teamId) !== state || !(await connected(teamId))) return undefined
+      return pruneMarks(await state)
+    })
   }
 
   /** The open chat of a visible panel: no desktop notification for what you are looking at. */
@@ -1406,11 +1623,20 @@ export default function activate(orca: OrcaWorkerApi): void {
     const before = activities.get(teamId)
     const activity: Activity = { teamId, checkedAt: Date.now(), error, convs, threads, scanned: (lastHits.get(teamId) ?? []).length, recent: { ...(await recentOf(teamId)) }, muted: [...muted] }
     activities.set(teamId, activity)
+    const recentChanged = !before || !sameRecord(before.recent, activity.recent)
     const changed =
       !before ||
+      recentChanged ||
       before.error !== error ||
-      JSON.stringify([before.convs, before.threads, before.recent, before.muted]) !== JSON.stringify([convs, threads, activity.recent, activity.muted])
-    if (changed) orca.panels.post('activity.changed', { activity, totals: totals() })
+      !sameItems(before.convs, convs) ||
+      !sameItems(before.threads, threads) ||
+      before.muted.length !== activity.muted.length ||
+      before.muted.some((c, i) => c !== activity.muted[i])
+    if (changed) {
+      // `recent` (up to 1,000 chats) goes only when it changed: the panel keeps the one it has.
+      const { recent: _, ...rest } = activity
+      orca.panels.post('activity.changed', { activity: recentChanged ? activity : rest, totals: totals() })
+    }
     await updateBadge()
     return alerts
   }
@@ -1471,25 +1697,28 @@ export default function activate(orca: OrcaWorkerApi): void {
     }
   }
 
-  async function search(key: string, teamId: string): Promise<Hit[]> {
+  /** `cut`: more messages than two pages hold; the oldest of the two days are not in. */
+  async function search(key: string, teamId: string): Promise<Hit[] & { cut?: boolean }> {
     // A query made only of a date modifier is not documented: try it, and fall back to "* after:".
     const day = sinceDay(new Date())
     const forms = [`after:${day}`, `* after:${day}`]
     const run = async (form: number) => {
-      const out: Hit[] = []
+      const out: Hit[] & { cut?: boolean } = []
       for (let page = 1; page <= 2; page++) {
         const raw = await slack(key, 'search.messages', { query: forms[form], sort: 'timestamp', sort_dir: 'desc', count: 100, page })
         for (const m of (raw.messages?.matches as Raw[]) ?? []) {
           const hit = toHit(m)
           if (hit) out.push(hit)
         }
-        if (Number(raw.messages?.paging?.pages ?? 1) <= page) break
+        const pages = Number(raw.messages?.paging?.pages ?? 1)
+        if (pages <= page) break
+        if (page === 2) out.cut = true
       }
       return out
     }
     const known = queryForm.get(teamId)
     if (known !== undefined) return run(known)
-    let first: Hit[] = []
+    let first: Hit[] & { cut?: boolean } = []
     try {
       first = await run(0)
       if (first.length) {
@@ -1520,6 +1749,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       if (!team) await reloadTeam(teamId)
       // A refresh that failed waits 2 minutes, like the unknown-DM one, instead of every search.
       else if (Date.now() - team.loadedAt > TEAM_REFRESH_MS && Date.now() - (lastTeamReload.get(teamId) ?? 0) > 120_000) await softReload()
+      const startedAt = Date.now()
       const hits = await search(key, teamId)
       // A conversation the list does not know (a new DM, a channel you were just added to).
       const known = new Set((teams.get(teamId)?.convs ?? []).map((c) => c.id))
@@ -1527,18 +1757,20 @@ export default function activate(orca: OrcaWorkerApi): void {
       await refreshReadMarks(teamId, key, hits, state)
       if (!(await alive())) return dropIfGone(teamId)
       lastHits.set(teamId, hits)
+      // The Threads list may skip asking threads this search shows no new reply for.
+      searched.set(teamId, { at: startedAt, cut: Boolean(hits.cut) })
       // Only conversations you are in: search also finds public channels you never joined.
       const mine = new Set((teams.get(teamId)?.convs ?? []).map((c) => c.id))
       await noteRecent(teamId, hits.filter((h) => mine.has(h.channel) || h.kind).map((h) => [h.channel, h.ts]))
       if (!state.baselined) {
         Object.assign(state, baseline(hits, state, readMarks(teamId), selfOf(teamId, await list())))
-        await saveState(teamId)
+        saveState(teamId)
       }
       const open = focus && focus.teamId === teamId && Date.now() - focus.at < 10 * 60_000 ? focus.channel : null
       const alerts = await publish(teamId)
       if (alerts.length) {
         state.notified = [...state.notified, ...alerts.map((h) => `${h.channel}:${h.ts}`)].slice(-400)
-        await saveState(teamId)
+        saveState(teamId)
         const shown = alerts.filter((h) => h.channel !== open)
         if (shown.length) await notify(ws, shown)
       }
@@ -1623,7 +1855,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     const key = await token(teamId)
     const state = await getState(teamId)
     state.seen[channel] = maxTs(state.seen[channel], ts)
-    await saveState(teamId)
+    saveState(teamId)
     const marks = slackRead.get(teamId) ?? new Map<string, { ts: string; at: number }>()
     slackRead.set(teamId, marks)
     marks.set(channel, { ts: maxTs(marks.get(channel)?.ts || undefined, ts), at: Date.now() })
@@ -1667,7 +1899,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     const state = await getState(teamId)
     const seenKey = `${channel}:${threadTs}`
     state.threadSeen[seenKey] = maxTs(state.threadSeen[seenKey], ts)
-    await saveState(teamId)
+    saveState(teamId)
     await publish(teamId, activities.get(teamId)?.error ?? null)
     return { ok: true as const }
   })
@@ -1706,28 +1938,78 @@ export default function activate(orca: OrcaWorkerApi): void {
   /**
    * Threads you are in. Slack's public API has no list of them: your newest messages and the
    * messages naming you (2 searches) give the threads; each is asked once for its last reply
-   * (conversations.replies, at most 20). Kept a minute per workspace: opening the list again is free.
+   * (conversations.replies, at most 20, a few at a time). Kept a minute per workspace: opening the
+   * list again is free. The last whole list is also kept in storage: an older one answers at once
+   * (`stale`) while a new one loads, and `threads.changed` says when it is ready.
    */
-  const myThreads = new Map<string, { at: number; answer: { threads: ThreadItem[]; users: SlackUser[]; partial?: boolean } }>()
+  type ThreadsAnswer = { threads: ThreadItem[]; users: SlackUser[]; partial?: boolean; stale?: boolean }
+  const myThreads = new Map<string, { at: number; answer: ThreadsAnswer }>()
   /** One load per workspace at a time: two panels asking together share it. */
-  const threadsLoading = new Map<string, Promise<{ threads: ThreadItem[]; users: SlackUser[]; partial?: boolean }>>()
-  orca.panels.handle('threads.mine', async ({ teamId, fresh }) => {
-    const kept = myThreads.get(teamId)
-    if (kept && Date.now() - kept.at < (fresh ? 15_000 : 60_000)) return kept.answer
-    let p = threadsLoading.get(teamId)
-    if (!p) {
-      p = loadMyThreads(teamId).finally(() => threadsLoading.delete(teamId))
-      threadsLoading.set(teamId, p)
-    }
+  const threadsLoading = new Map<string, { fresh: boolean; p: Promise<ThreadsAnswer> }>()
+  /** When the activity search last ran per workspace, and whether it was cut (too many messages). */
+  const searched = new Map<string, { at: number; cut: boolean }>()
+
+  /** The list kept for the next open (a whole one only, at most 20 threads). */
+  function saveThreads(teamId: string, answer: ThreadsAnswer, at = Date.now()): void {
+    later(`threads.${teamId}`, async () => ((await connected(teamId)) ? { at, threads: answer.threads.slice(0, 20), users: answer.users } : undefined))
+  }
+  async function storedThreads(teamId: string): Promise<{ at: number; answer: ThreadsAnswer } | null> {
+    const raw = (await orca.storage.get(`threads.${teamId}`).catch(() => null)) as unknown as { at?: number; threads?: ThreadItem[]; users?: SlackUser[] } | null
+    if (!raw || !Array.isArray(raw.threads)) return null
+    return { at: Number(raw.at) || 0, answer: { threads: raw.threads, users: Array.isArray(raw.users) ? raw.users : [] } }
+  }
+  function loadThreads(teamId: string, fresh: boolean): Promise<ThreadsAnswer> {
+    const running = threadsLoading.get(teamId)
+    // A Refresh does not join a load that may skip threads: it asks every one.
+    if (running && (running.fresh || !fresh)) return running.p
+    const p: Promise<ThreadsAnswer> = loadMyThreads(teamId, fresh).finally(() => threadsLoading.get(teamId)?.p === p && threadsLoading.delete(teamId))
+    threadsLoading.set(teamId, { fresh, p })
     return p
+  }
+
+  orca.panels.handle('threads.mine', async ({ teamId, fresh, kept: onlyKept }) => {
+    const mem = myThreads.get(teamId)
+    // After threads.changed: the list that just loaded (whole or not), without asking Slack again.
+    if (onlyKept && mem) return mem.answer
+    if (mem && !mem.answer.partial && Date.now() - mem.at < (fresh ? 15_000 : 60_000)) return mem.answer
+    if (!fresh) {
+      const old = mem && !mem.answer.partial ? mem : await storedThreads(teamId)
+      if (old) {
+        // A workspace no longer connected answers nothing.
+        await token(teamId)
+        void loadThreads(teamId, false).then(
+          () => orca.panels.post('threads.changed', { teamId }),
+          (e) => orca.panels.post('threads.changed', { teamId, error: (e as Error).message || 'Threads did not load.' })
+        )
+        return { ...old.answer, stale: true }
+      }
+    }
+    return loadThreads(teamId, Boolean(fresh))
   })
 
-  async function loadMyThreads(teamId: string): Promise<{ threads: ThreadItem[]; users: SlackUser[]; partial?: boolean }> {
+  /**
+   * The thread can be left as kept (no conversations.replies): the copy is less than a day old, a
+   * whole activity search ran after it, and that search shows no reply newer than the kept one.
+   */
+  function unchangedSince(teamId: string, was: ThreadItem | undefined, at: number): boolean {
+    const s = searched.get(teamId)
+    // Slack's search index lags a little: the search must have started a minute after the copy.
+    if (!was || !s || s.cut || s.at - 60_000 <= at || Date.now() - at > 24 * 60 * 60_000) return false
+    for (const h of lastHits.get(teamId) ?? [])
+      if (h.channel === was.channel && h.threadTs === was.threadTs && isReply(h) && cmpTs(h.ts, was.latestReply) > 0) return false
+    return true
+  }
+
+  async function loadMyThreads(teamId: string, fresh: boolean): Promise<ThreadsAnswer> {
     // A disconnect meanwhile: this answer is not kept for a workspace connected again later.
     const gen = generation.get(teamId) ?? 0
     const key = await token(teamId)
     const selfId = selfOf(teamId, await list())
     if (!selfId) throw fail('not_found', 'Unknown workspace.')
+    // The last whole list: threads whose last reply did not change are not asked again.
+    const mem = myThreads.get(teamId)
+    const before = fresh ? null : mem && !mem.answer.partial ? mem : await storedThreads(teamId)
+    const prior = new Map((before?.answer.threads ?? []).map((t) => [`${t.channel}:${t.threadTs}`, t]))
     const hits: SearchHit[] = []
     for (const [query, count] of [[`from:<@${selfId}>`, 50], [`<@${selfId}>`, 30]] as const) {
       const raw = await slack(key, 'search.messages', { query, sort: 'timestamp', sort_dir: 'desc', count, page: 1, highlight: false })
@@ -1747,42 +2029,58 @@ export default function activate(orca: OrcaWorkerApi): void {
     const asked = [...cands.values()].sort((a, b) => cmpTs(b.hit.ts, a.hit.ts)).slice(0, 20)
     const threads: ThreadItem[] = []
     let slowed: Fail | null = null
-    for (const c of asked) {
-      try {
-        const raw = await slack(key, 'conversations.replies', { channel: c.hit.channel, ts: c.root, limit: 1 })
-        const root = (raw.messages as Raw[] | undefined)?.[0]
-        const count = Number(root?.reply_count ?? 0)
-        if (!root || !count) continue
-        threads.push({
-          channel: c.hit.channel,
-          channelName: c.hit.channelName,
-          kind: c.hit.kind,
-          threadTs: c.root,
-          root: toMessage(root, selfId),
-          replyCount: count,
-          latestReply: String(root.latest_reply ?? root.ts),
-          replyUsers: (Array.isArray(root.reply_users) ? root.reply_users : []).filter(isId).slice(0, 5)
-        })
-      } catch (error) {
-        // A channel left since, or a deleted thread: not listed. Slack asking to slow down stops here.
-        const code = (error as Fail).code
-        const slackError = (error as Fail).slack
-        if (code === 'rate_limited' || code === 'unavailable' || code === 'not_permitted') {
-          slowed = error as Fail
-          break
+    let next = 0
+    // Four at a time: about as fast as Slack allows conversations.replies, without a rate limit.
+    const one = async () => {
+      while (!slowed && next < asked.length) {
+        const c = asked[next++]
+        const was = prior.get(`${c.hit.channel}:${c.root}`)
+        if (before && unchangedSince(teamId, was, before.at)) {
+          threads.push(was!)
+          continue
         }
-        if (!['channel_not_found', 'thread_not_found', 'not_in_channel', 'message_not_found'].includes(String(slackError))) {
-          slowed = error as Fail
-          break
+        try {
+          const raw = await slack(key, 'conversations.replies', { channel: c.hit.channel, ts: c.root, limit: 1 })
+          const root = (raw.messages as Raw[] | undefined)?.[0]
+          const count = Number(root?.reply_count ?? 0)
+          if (!root || !count) continue
+          threads.push({
+            channel: c.hit.channel,
+            channelName: c.hit.channelName,
+            kind: c.hit.kind,
+            threadTs: c.root,
+            root: toMessage(root, selfId),
+            replyCount: count,
+            latestReply: String(root.latest_reply ?? root.ts),
+            replyUsers: (Array.isArray(root.reply_users) ? root.reply_users : []).filter(isId).slice(0, 5)
+          })
+        } catch (error) {
+          // A channel left since, or a deleted thread: not listed. Slack asking to slow down stops here.
+          const code = (error as Fail).code
+          const slackError = (error as Fail).slack
+          if (code === 'rate_limited' || code === 'unavailable' || code === 'not_permitted') {
+            slowed = error as Fail
+            break
+          }
+          if (!['channel_not_found', 'thread_not_found', 'not_in_channel', 'message_not_found'].includes(String(slackError))) {
+            slowed = error as Fail
+            break
+          }
         }
       }
     }
+    await Promise.all(Array.from({ length: Math.min(4, asked.length) }, one))
     // A part of the list is not the list: said, not kept (an empty one would read "no threads").
     if (slowed && !threads.length) throw slowed
     threads.sort((a, b) => cmpTs(b.latestReply, a.latestReply))
     const people = threads.map((t) => ({ user: t.root.user, text: `${t.root.text} ${t.replyUsers.map((u) => `<@${u}>`).join(' ')}${t.kind === 'dm' && /^[UW][A-Z0-9]+$/.test(t.channelName) ? ` <@${t.channelName}>` : ''}` }))
-    const answer = { threads, users: await missingUsers(teamId, key, people as unknown as SlackMessage[]), ...(slowed ? { partial: true } : {}) }
-    if (!slowed && (generation.get(teamId) ?? 0) === gen) myThreads.set(teamId, { at: Date.now(), answer })
+    const answer: ThreadsAnswer = { threads, users: await missingUsers(teamId, key, people as unknown as SlackMessage[]), ...(slowed ? { partial: true } : {}) }
+    if ((generation.get(teamId) ?? 0) === gen) {
+      // A part is kept only for the panel that asks after threads.changed: the next open asks again.
+      const at = Date.now()
+      myThreads.set(teamId, { at, answer })
+      if (!slowed) saveThreads(teamId, answer, at)
+    }
     return answer
   }
 
@@ -1799,7 +2097,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     if (part === 'threads') void (async () => {
       for (const item of items.slice(0, 25)) if (item.threadTs) await markThreadInSlack(teamId, key, item.channel, item.threadTs, item.latestTs)
     })()
-    await saveState(teamId)
+    saveState(teamId)
     await publish(teamId, activities.get(teamId)?.error ?? null)
     // Read in Slack too, in the background: the panel need not wait for up to 40 calls.
     if (part === 'convs')
@@ -1879,7 +2177,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       const code = (error as Fail).slack
       if (code !== 'already_reacted' && code !== 'no_reaction') throw error
     }
-    orca.panels.post('conv.touched', { teamId, channel, threadTs: null })
+    touched(teamId, channel, null)
     return { ok: true as const }
   })
 
@@ -1987,7 +2285,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     } finally {
       for (const f of files) uploads.delete(f.uploadId)
     }
-    orca.panels.post('conv.touched', { teamId, channel, threadTs: threadTs ?? null })
+    touched(teamId, channel, threadTs ?? null)
     return sent
   })
 }

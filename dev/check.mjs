@@ -782,6 +782,15 @@ await page.waitForSelector('.head >> text=Thread')
 // Back goes to the list the thread came from, not to its channel.
 await page.click('.head .back')
 await page.waitForSelector('.thread-item >> text=#web-dev')
+// The kept list shows at once; the new one follows (threads.changed) and the refresh stops turning.
+await page.waitForFunction(() => (window.__threadsKept || 0) > 0, null, { timeout: 3000 }).catch(() => fail('threads.changed did not bring the new list'))
+await page.waitForSelector('.head svg.spin', { state: 'detached', timeout: 3000 }).catch(() => fail('the Threads refresh keeps turning'))
+// The same thread again: shown at once from the panel's copy, then read from the worker.
+await page.click('.thread-item')
+await page.waitForSelector('.head >> text=Thread')
+if (!(await page.isVisible('.msg >> text=Fine for me'))) fail('a thread opened again is not shown at once')
+await page.click('.head .back')
+await page.waitForSelector('.thread-item >> text=#web-dev')
 await page.click('.head .back')
 await page.waitForSelector('[aria-label^="Threads"]')
 

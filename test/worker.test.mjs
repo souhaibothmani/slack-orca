@@ -2,7 +2,7 @@
 // node --experimental-strip-types --test test/
 import assert from 'node:assert/strict'
 import { beforeEach, test } from 'node:test'
-import activate, { publicHttps, OPTIONAL_SCOPES, SCOPES, STATE_VERSION, baseline, compute, deactivate, emptyState, fitPage, loadTextLogic, noteOf, readable, sinceDay, toHit, useNotifyOptions } from '../src/worker.ts'
+import activate, { publicHttps, OPTIONAL_SCOPES, SCOPES, STATE_VERSION, baseline, compute, deactivate, emptyState, fitPage, flushWrites, loadTextLogic, mergeReplies, pruneMarks, sameItems, noteOf, readable, sinceDay, toHit, useNotifyOptions } from '../src/worker.ts'
 
 const ALL_SCOPES = SCOPES.join(',')
 let calls
@@ -448,6 +448,7 @@ test('disconnect clears the activity and its badge', async () => {
   const { ask, tick, storage } = fakeOrca()
   await ask('ws.connect', { token: 'xoxp-acme' })
   await tick()
+  await flushWrites()
   assert.ok(storage.has('activity.T1'))
   await ask('ws.disconnect', { teamId: 'T1' })
   assert.equal(storage.has('activity.T1'), false)
@@ -631,6 +632,8 @@ test('the search runs from the worker’s own clock, with no panel open', async 
   const first = fakeOrca()
   await first.ask('ws.connect', { token: 'xoxp-acme' })
   await first.tick()
+  // Orca awaits deactivate before it starts a new worker: what waited is written.
+  await deactivate()
   // A new worker (Orca started it for the status bar item): no panel ever asks anything.
   const { tick, shown, callsOf } = fakeOrca({ storage: first.storage, secrets: first.secrets })
   const before = calls.filter((c) => c.method === 'search.messages').length
@@ -800,6 +803,7 @@ test('a state saved by an older version looks again, without alerting twice', as
   slackState.matches = [{ type: 'im', channel: { id: 'D1', is_im: true }, ts: '401.000001', user: 'U2', text: 'old dm' }]
   slackState.lastRead = { D1: '400.000001' }
   await tick()
+  await flushWrites()
   const saved = storage.get('activity.T1')
   assert.equal(saved.v, STATE_VERSION)
   assert.equal(saved.seen.C1, undefined, 'old marks are gone')
@@ -881,15 +885,18 @@ test('search.run finds messages in the whole workspace, newest first, with the p
 test('Slack channel read marks found on the first look survive a worker restart', async () => {
   const first = fakeOrca()
   await first.ask('ws.connect', { token: 'xoxp-acme' })
-  slackState.lastRead = { C1: '700.000001' }
+  // Recent times: marks older than 14 days are dropped when the state is saved.
+  const at = (minsAgo) => `${Math.floor(Date.now() / 1000) - minsAgo * 60}.000001`
+  slackState.lastRead = { C1: at(20) }
   slackState.matches = [
-    { channel: { id: 'C1' }, ts: '650.000001', user: 'U2', text: 'read in Slack' },
-    { channel: { id: 'C1' }, ts: '750.000001', user: 'U2', text: 'unread in Slack' }
+    { channel: { id: 'C1' }, ts: at(30), user: 'U2', text: 'read in Slack' },
+    { channel: { id: 'C1' }, ts: at(10), user: 'U2', text: 'unread in Slack' }
   ]
   await first.tick()
   const before = (await first.ask('activity.get', { teamId: 'T1' })).activity.convs.map((x) => [x.channel, x.count])
   assert.deepEqual(before, [['C1', 1]])
   // A new worker: Slack's marks are gone from memory, and channels are not asked again.
+  await deactivate()
   const again = fakeOrca({ storage: first.storage, secrets: first.secrets })
   await again.tick()
   const after = (await again.ask('activity.get', { teamId: 'T1' })).activity.convs.map((x) => [x.channel, x.count])
@@ -1044,6 +1051,7 @@ test('recent: the newest message seen per conversation, from the search and from
   await tick()
   assert.deepEqual((await ask('activity.get', { teamId: 'T1' })).activity.recent, { C1: '900.000001' })
   await ask('history.load', { teamId: 'T1', channel: 'G1' })
+  await flushWrites()
   assert.equal(storage.get('recent.T1').G1, '3.000003', 'an opened chat counts too')
   await ask('ws.disconnect', { teamId: 'T1' })
   assert.equal(storage.has('recent.T1'), false)
@@ -1301,4 +1309,241 @@ test('openInOrca: only web addresses; the next place when the command is missing
   assert.deepEqual(readFileSync(`${dir}/args`, 'utf8').trim().split('\n'), ['open-url', '--url', 'https://example.com/a?b=1&c=2', '--json'])
   assert.equal(cliError('not json', 'line 1\nthe reason\n'), 'the reason')
   assert.ok(orcaCliPaths('/home/x').includes('/home/x/.config/orca/linux-orca-cli-shim/orca'))
+})
+
+// ---------- speed: kept copies, fewer calls, fewer writes ----------
+
+test('thread.load: a thread read once is kept in memory and answered with `cached`, without Slack', async () => {
+  const { ask } = fakeOrca()
+  await ask('ws.connect', { token: 'xoxp-acme' })
+  assert.equal(await ask('thread.load', { teamId: 'T1', channel: 'C1', ts: '1.000001', cached: true }), null, 'nothing kept yet')
+  const fresh = await ask('thread.load', { teamId: 'T1', channel: 'C1', ts: '1.000001' })
+  const n = calls.length
+  const kept = await ask('thread.load', { teamId: 'T1', channel: 'C1', ts: '1.000001', cached: true })
+  assert.equal(calls.length, n, 'no call to Slack')
+  assert.deepEqual(kept.messages.map((m) => m.ts), fresh.messages.map((m) => m.ts))
+  // At most 20 threads: the oldest goes first.
+  for (let i = 0; i < 20; i++) await ask('thread.load', { teamId: 'T1', channel: 'C1', ts: `${10 + i}.000001` })
+  assert.equal(await ask('thread.load', { teamId: 'T1', channel: 'C1', ts: '1.000001', cached: true }), null)
+  assert.ok(await ask('thread.load', { teamId: 'T1', channel: 'C1', ts: '29.000001', cached: true }))
+  // A disconnect forgets them.
+  await ask('ws.disconnect', { teamId: 'T1' })
+  await ask('ws.connect', { token: 'xoxp-acme' })
+  assert.equal(await ask('thread.load', { teamId: 'T1', channel: 'C1', ts: '29.000001', cached: true }), null)
+})
+
+test('thread polls ask only for new replies, with or without the parent; the whole thread each minute and after a write', async () => {
+  const { ask } = fakeOrca()
+  await ask('ws.connect', { token: 'xoxp-acme' })
+  const parent = { ts: '1.000001', user: 'U2', text: 'parent', thread_ts: '1.000001', reply_count: 1 }
+  let replies = [{ ts: '1.500000', user: 'U1', text: 'r', thread_ts: '1.000001' }]
+  let withParent = true
+  slackState.replies = (p) => {
+    const newer = replies.filter((m) => !p.oldest || Number(m.ts) > Number(p.oldest))
+    return { ok: true, messages: [...(withParent || !p.oldest ? [parent] : []), ...newer] }
+  }
+  const ask1 = { teamId: 'T1', channel: 'C1', ts: '1.000001' }
+  await ask('thread.load', ask1)
+  // A new reply: the poll asks from the last one on, and the parent sent again is not added twice.
+  replies = [...replies, { ts: '2.000002', user: 'U2', text: 'new', thread_ts: '1.000001' }]
+  let page = await ask('thread.load', { ...ask1, poll: true })
+  assert.equal(calls.findLast((c) => c.method === 'conversations.replies').params.oldest, '1.500000')
+  assert.deepEqual(page.messages.map((m) => m.ts), ['1.000001', '1.500000', '2.000002'])
+  // Slack without the parent: the same list.
+  withParent = false
+  replies = [...replies, { ts: '3.000003', user: 'U2', text: 'newer', thread_ts: '1.000001' }]
+  page = await ask('thread.load', { ...ask1, poll: true })
+  assert.deepEqual(page.messages.map((m) => m.ts), ['1.000001', '1.500000', '2.000002', '3.000003'])
+  // Nothing new: the kept list as it is.
+  page = await ask('thread.load', { ...ask1, poll: true })
+  assert.equal(page.messages.length, 4)
+  // An edit made elsewhere shows on the whole read: after a write in the chat, or a minute later.
+  replies[0] = { ...replies[0], text: 'r (edited)', edited: { ts: '9' } }
+  await ask('message.send', { teamId: 'T1', channel: 'C1', text: 'hi' })
+  page = await ask('thread.load', { ...ask1, poll: true })
+  assert.equal(calls.findLast((c) => c.method === 'conversations.replies').params.oldest, undefined, 'read whole after a write')
+  assert.equal(page.messages[1].text, 'r (edited)')
+  replies[1] = { ...replies[1], text: 'new (edited)', edited: { ts: '9' } }
+  const realNow = Date.now
+  Date.now = () => realNow() + 61_000
+  try {
+    page = await ask('thread.load', { ...ask1, poll: true })
+  } finally {
+    Date.now = realNow
+  }
+  assert.equal(calls.findLast((c) => c.method === 'conversations.replies').params.oldest, undefined, 'read whole after a minute')
+  assert.equal(page.messages[2].text, 'new (edited)')
+  slackState.replies = null
+})
+
+test('mergeReplies: only replies after the last one kept, never the parent again', () => {
+  const m = (ts) => ({ ts })
+  const kept = [m('1.000001'), m('2.000002')]
+  assert.equal(mergeReplies(kept, [m('1.000001')], '1.000001'), kept, 'nothing new: the same list')
+  assert.deepEqual(mergeReplies(kept, [m('1.000001'), m('2.000002'), m('3.000003')], '1.000001').map((x) => x.ts), ['1.000001', '2.000002', '3.000003'])
+  assert.deepEqual(mergeReplies(kept, [m('3.000003')], '1.000001').map((x) => x.ts), ['1.000001', '2.000002', '3.000003'])
+})
+
+test('threads.mine: the list kept from before answers at once, a new one follows (threads.changed)', async () => {
+  const first = fakeOrca()
+  await first.ask('ws.connect', { token: 'xoxp-acme' })
+  slackState.matches = [
+    { channel: { id: 'C1', name: 'general' }, ts: '150.000001', user: 'U1', text: 'mine', permalink: 'https://acme.slack.com/archives/C1/p150000001?thread_ts=100.000001&cid=C1' },
+    { channel: { id: 'C2', name: 'web' }, ts: '200.000001', user: 'U1', text: 'question' }
+  ]
+  const latest = { '100.000001': '160.000001', '200.000001': '500.000001' }
+  slackState.replies = (p) => ({ ok: true, messages: [{ ts: p.ts, user: 'U2', text: `root ${p.ts}`, thread_ts: p.ts, reply_count: 2, latest_reply: latest[p.ts], reply_users: ['U2'] }] })
+  const a = await first.ask('threads.mine', { teamId: 'T1' })
+  assert.equal(a.stale, undefined)
+  assert.equal(a.threads.length, 2)
+  await deactivate()
+  assert.equal(first.storage.get('threads.T1').threads.length, 2, 'the list is kept for the next start')
+  // A new worker: the kept list at once, marked stale; the new one is told by threads.changed.
+  const again = fakeOrca({ storage: first.storage, secrets: first.secrets })
+  latest['200.000001'] = '600.000001'
+  const b = await again.ask('threads.mine', { teamId: 'T1' })
+  assert.equal(b.stale, true)
+  assert.deepEqual(b.threads.map((t) => t.latestReply), ['500.000001', '160.000001'])
+  await again.settle()
+  assert.ok(again.posts.some((p) => p.event === 'threads.changed' && p.payload.teamId === 'T1' && !p.payload.error))
+  const n = calls.length
+  const c = await again.ask('threads.mine', { teamId: 'T1', kept: true })
+  assert.equal(calls.length, n, 'kept: no call to Slack')
+  assert.equal(c.stale, undefined)
+  assert.deepEqual(c.threads.map((t) => t.latestReply), ['600.000001', '160.000001'])
+  // A failed new load is told too, so the panel stops waiting.
+  const third = fakeOrca({ storage: first.storage, secrets: first.secrets })
+  slackState.replies = () => ({ ok: false, error: 'ratelimited' })
+  assert.equal((await third.ask('threads.mine', { teamId: 'T1' })).stale, true)
+  await third.settle()
+  assert.ok(third.posts.some((p) => p.event === 'threads.changed' && p.payload.error))
+  slackState.replies = null
+})
+
+test('threads.mine: up to 4 threads are asked at a time', async () => {
+  const { ask } = fakeOrca()
+  await ask('ws.connect', { token: 'xoxp-acme' })
+  slackState.matches = Array.from({ length: 12 }, (_, i) => ({ channel: { id: 'C1', name: 'general' }, ts: `${100 + i}.000001`, user: 'U1', text: 'q' }))
+  slackState.replies = (p) => ({ ok: true, messages: [{ ts: p.ts, user: 'U1', text: 'q', thread_ts: p.ts, reply_count: 1, latest_reply: p.ts, reply_users: ['U2'] }] })
+  const realFetch = globalThis.fetch
+  let now = 0
+  let most = 0
+  globalThis.fetch = async (url, init) => {
+    const replies = String(url).endsWith('conversations.replies')
+    if (replies) most = Math.max(most, ++now)
+    try {
+      if (replies) await new Promise((r) => setTimeout(r, 5))
+      return await realFetch(url, init)
+    } finally {
+      if (replies) now--
+    }
+  }
+  try {
+    const a = await ask('threads.mine', { teamId: 'T1' })
+    assert.equal(a.threads.length, 12)
+  } finally {
+    globalThis.fetch = realFetch
+  }
+  assert.equal(most, 4)
+  slackState.replies = null
+})
+
+test('threads.mine: a thread the activity search shows no new reply for is not asked again', async (t) => {
+  const first = fakeOrca()
+  await first.ask('ws.connect', { token: 'xoxp-acme' })
+  slackState.matches = [
+    { channel: { id: 'C1', name: 'general' }, ts: '150.000001', user: 'U1', text: 'mine', permalink: 'https://acme.slack.com/archives/C1/p150000001?thread_ts=100.000001&cid=C1' },
+    { channel: { id: 'C2', name: 'web' }, ts: '200.000001', user: 'U1', text: 'question' }
+  ]
+  const latest = { '100.000001': '160.000001', '200.000001': '500.000001' }
+  slackState.replies = (p) => ({ ok: true, messages: [{ ts: p.ts, user: 'U2', text: `root ${p.ts}`, thread_ts: p.ts, reply_count: 2, latest_reply: latest[p.ts], reply_users: ['U2'] }] })
+  await first.ask('threads.mine', { teamId: 'T1' })
+  await deactivate()
+  // Two minutes later (the search index lags, so a search a minute after the copy counts).
+  const realNow = Date.now
+  Date.now = () => realNow() + 120_000
+  t.after(() => (Date.now = realNow))
+  // The next start: the activity search sees a new reply in C2's thread only.
+  const again = fakeOrca({ storage: first.storage, secrets: first.secrets })
+  slackState.matches = [...slackState.matches, { channel: { id: 'C2', name: 'web' }, ts: '600.000001', user: 'U2', text: 'answer', permalink: 'https://acme.slack.com/archives/C2/p600000001?thread_ts=200.000001&cid=C2' }]
+  latest['200.000001'] = '600.000001'
+  await again.tick()
+  const n = calls.length
+  await again.ask('threads.mine', { teamId: 'T1' })
+  await again.settle()
+  assert.deepEqual(calls.slice(n).filter((c) => c.method === 'conversations.replies').map((c) => c.params.ts), ['200.000001'])
+  const c = await again.ask('threads.mine', { teamId: 'T1', kept: true })
+  assert.deepEqual(c.threads.map((t) => [t.threadTs, t.latestReply]), [['200.000001', '600.000001'], ['100.000001', '160.000001']])
+  // Refresh (past its 15 s) asks every thread again.
+  const m = calls.length
+  Date.now = () => realNow() + 140_000
+  await again.ask('threads.mine', { teamId: 'T1', fresh: true })
+  Date.now = realNow
+  assert.deepEqual(calls.slice(m).filter((c) => c.method === 'conversations.replies').map((c) => c.params.ts).sort(), ['100.000001', '200.000001'])
+  slackState.replies = null
+})
+
+test('storage writes wait and go once per key; deactivate writes what waits', async () => {
+  const { ask, storage } = fakeOrca()
+  await ask('ws.connect', { token: 'xoxp-acme' })
+  await ask('history.load', { teamId: 'T1', channel: 'C1' })
+  await ask('conv.read', { teamId: 'T1', channel: 'C1', ts: '3.000003' })
+  await ask('thread.read', { teamId: 'T1', channel: 'C1', threadTs: '1.000001', ts: '1.500000' })
+  assert.equal(storage.has('history.T1'), false, 'answered before the write')
+  await deactivate()
+  assert.deepEqual(storage.get('history.T1').C1.messages.map((m) => m.ts), ['1.000001', '2.000002', '3.000003'])
+  assert.equal(storage.get('activity.T1').seen.C1, undefined, 'marks older than 14 days are dropped')
+  // A disconnect drops what waits for that workspace.
+  const again = fakeOrca({ storage, secrets: new Map([['token.T1', 'xoxp-acme']]) })
+  await again.ask('history.load', { teamId: 'T1', channel: 'G1' })
+  await again.ask('ws.disconnect', { teamId: 'T1' })
+  await deactivate()
+  assert.equal(storage.has('history.T1'), false)
+  assert.equal(storage.has('recent.T1'), false)
+})
+
+test('pruneMarks: read marks older than 14 days go, newer stay', () => {
+  const now = 2_000_000_000_000
+  const s = { ...emptyState(), seen: { C1: `${now / 1000 - 60}.000001`, C2: `${now / 1000 - 15 * 86400}.000001` }, threadSeen: { 'C1:1.1': '1.000001' } }
+  pruneMarks(s, now)
+  assert.deepEqual(Object.keys(s.seen), ['C1'])
+  assert.deepEqual(s.threadSeen, {})
+})
+
+test('a team reload that changed nothing writes nothing and tells no panel', async () => {
+  const first = fakeOrca()
+  await first.ask('ws.connect', { token: 'xoxp-acme' })
+  await first.ask('team.load', { teamId: 'T1' })
+  const stored = first.storage.get('team.T1')
+  const again = fakeOrca({ storage: first.storage, secrets: first.secrets })
+  again.storage.set('team.T1', { ...stored, loadedAt: 1 })
+  assert.equal((await again.ask('team.load', { teamId: 'T1' })).loadedAt, 1)
+  await again.settle()
+  assert.ok(!again.posts.some((p) => p.event === 'team.changed'), 'no event for the same list')
+  assert.equal(again.storage.get('team.T1').loadedAt, 1, 'not written again')
+})
+
+test('activity.changed carries `recent` only when it changed', async () => {
+  const { ask, tick, posts } = fakeOrca()
+  await ask('ws.connect', { token: 'xoxp-acme' })
+  slackState.matches = [{ channel: { id: 'C1' }, ts: '900.000001', user: 'U2', text: 'x' }]
+  await tick()
+  slackState.matches = [{ channel: { id: 'C1' }, ts: '900.000001', user: 'U2', text: 'x' }, { channel: { id: 'C1' }, ts: '950.000001', user: 'U2', text: 'y' }]
+  await tick()
+  const withRecent = posts.filter((p) => p.event === 'activity.changed').at(-1)
+  assert.deepEqual(withRecent.payload.activity.recent, { C1: '950.000001' })
+  await ask('conv.read', { teamId: 'T1', channel: 'C1', ts: '950.000001' })
+  const after = posts.filter((p) => p.event === 'activity.changed').at(-1)
+  assert.notEqual(after, withRecent)
+  assert.equal('recent' in after.payload.activity, false)
+  assert.deepEqual(after.payload.activity.convs, [])
+  assert.deepEqual((await ask('activity.get', { teamId: 'T1' })).activity.recent, { C1: '950.000001' }, 'activity.get always has it')
+})
+
+test('sameItems compares activity items field by field', () => {
+  const item = { channel: 'C1', threadTs: null, count: 1, mention: false, latestTs: '1.1', preview: { user: 'U2', botName: null, text: 'a' } }
+  assert.equal(sameItems([item], [{ ...item, preview: { ...item.preview } }]), true)
+  assert.equal(sameItems([item], [{ ...item, count: 2 }]), false)
+  assert.equal(sameItems([item], [{ ...item, preview: { ...item.preview, text: 'b' } }]), false)
+  assert.equal(sameItems([item], []), false)
 })
