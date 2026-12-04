@@ -534,7 +534,8 @@ async function run(work, quiet = false) {
   }
 }
 
-const request = (name, input, options) => orca.plugin.request(name, input, options)
+// Orca takes JSON only: a field left undefined would refuse the whole request ("Invalid input").
+const request = (name, input, options) => orca.plugin.request(name, input === undefined ? undefined : JSON.parse(JSON.stringify(input)), options)
 
 function addUsers(teamId, users) {
   if (!users?.length) return false
