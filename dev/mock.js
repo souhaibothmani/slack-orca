@@ -128,6 +128,8 @@ const answers = {
     )
   }),
   // As the worker: a thread read before is kept in memory, answered with `cached` without Slack.
+  // Copy message: what the worker would answer (a thread: 2 files; a message: none).
+  'message.copy': (p) => ((window.__copied = window.__copied || []).push(p), p.whole ? { files: 2, skipped: 0, textOnly: false, reason: null } : { files: 0, skipped: 0, textOnly: false, reason: null }),
   'thread.load': ({ channel, ts: t, cached, poll }) => {
     gone(channel)
     const kept = (window.__keptThreads ||= new Set())
