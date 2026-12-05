@@ -420,8 +420,8 @@ test('activity loop: searches, finds what is new, notifies mentions, badges per 
   assert.deepEqual(activity.convs.map((x) => [x.channel, x.count, x.mention]), [['C1', 1, true]])
   assert.deepEqual(totals.T1, { unread: 1, mentions: 1 })
   assert.equal(shown.length, 1)
-  assert.equal(shown[0].title, 'Robin V · #general · Acme')
-  assert.equal(shown[0].body, 'ping @Sam')
+  assert.equal(shown[0].title, 'Slack')
+  assert.equal(shown[0].body, 'Robin V · #general · Acme\nping @Sam')
   assert.ok(posts.some((p) => p.event === 'activity.changed'))
   await tick()
   assert.equal(shown.length, 1, 'not notified twice')
@@ -575,7 +575,7 @@ test('no desktop notification for the chat open in a visible panel', async () =>
     { type: 'im', channel: { id: 'D2' }, ts: '401.000001', user: 'U2', text: 'other chat' }
   ]
   await tick()
-  assert.deepEqual(shown.map((n) => n.body), ['other chat'])
+  assert.deepEqual(shown.map((n) => n.body.split('\n').at(-1)), ['other chat'])
   // The chat that was notified is the one a returning panel opens; the open one is never a target.
   assert.deepEqual((await ask('notify.pending', undefined)).target, { teamId: 'T1', channel: 'D2', ts: '401.000001', threadTs: null })
 })
@@ -588,10 +588,11 @@ test('a burst: the three newest messages, after one count of the rest; the newes
   slackState.matches = [5, 4, 3, 2, 1].map((n) => ({ type: 'im', channel: { id: 'D1' }, ts: `60${n}.000001`, user: 'U2', text: `m${n}` }))
   await tick()
   assert.deepEqual(
-    shown.map((n) => n.body),
+    shown.map((n) => n.body.split('\n').at(-1)),
     ['2 more messages for you', 'm3', 'm4', 'm5']
   )
-  assert.equal(shown[0].title, 'Slack · Acme')
+  assert.equal(shown[0].title, 'Slack')
+  assert.equal(shown[0].body, 'Acme\n2 more messages for you')
   assert.deepEqual((await ask('notify.pending', undefined)).target, { teamId: 'T1', channel: 'D1', ts: '605.000001', threadTs: null })
 })
 
@@ -640,7 +641,7 @@ test('the search runs from the worker’s own clock, with no panel open', async 
   slackState.matches = [{ type: 'im', channel: { id: 'D1' }, ts: '900.000001', user: 'U2', text: 'while away' }]
   await tick()
   assert.ok(calls.filter((c) => c.method === 'search.messages').length > before, 'searched without a panel')
-  assert.deepEqual(shown.map((n) => n.body), ['while away'])
+  assert.deepEqual(shown.map((n) => n.body.split('\n').at(-1)), ['while away'])
   assert.equal(callsOf('statusBar.update').at(-1).text, '# 1')
 })
 
@@ -699,7 +700,7 @@ test('notification text: who, where, readable text, and the chat (or thread) it 
   assert.equal(toHit({ channel: { id: 'C1' }, ts: '1.1', user: 'U2', text: 'x' }).file, undefined)
 })
 
-test("without alerter (Linux): Orca's notification with 'title · subtitle', and the target waits once", async () => {
+test("without alerter (Linux): Orca's notification: the app as title, who and where over the text, and the target waits once", async () => {
   const { ask, tick, shown } = fakeOrca()
   await ask('ws.connect', { token: 'xoxp-acme' })
   await tick()
@@ -710,8 +711,8 @@ test("without alerter (Linux): Orca's notification with 'title · subtitle', and
   ]
   await tick()
   assert.deepEqual(shown, [
-    { title: 'Robin V · Direct message · Acme', body: '🖼 image' },
-    { title: 'Robin V · #general · Acme · thread', body: 'reply for @Sam' }
+    { title: 'Slack', body: 'Robin V · Direct message · Acme\n🖼 image' },
+    { title: 'Slack', body: 'Robin V · #general · Acme · thread\nreply for @Sam' }
   ])
   // The newest one is the target a returning panel opens, and only once.
   assert.deepEqual((await ask('notify.pending', undefined)).target, { teamId: 'T1', channel: 'C1', ts: '500.000001', threadTs: '450.000001' })
@@ -765,7 +766,7 @@ test('a failed refresh of an old channel list does not stop the notifications', 
   assert.ok(calls.some((c) => c.method === 'users.conversations' && slackState.convsDown), 'the old list was refreshed')
   const { activity } = await ask('activity.get', { teamId: 'T1' })
   assert.equal(activity.error, null)
-  assert.deepEqual(shown.map((n) => n.body), ['still here'])
+  assert.deepEqual(shown.map((n) => n.body.split('\n').at(-1)), ['still here'])
 })
 
 test('the scopes the worker checks are exactly the manifest scopes', async () => {
@@ -1603,4 +1604,16 @@ test('copy message: a thread whole (names, dates, its files once), a reply alone
     useClipboard(null)
     globalThis.fetch = slackFetch
   }
+})
+
+test('notification lines: the app, then who and where (no leading app name twice), then the text', async () => {
+  const { alerterArgs, noteLines } = await import('../src/notify.ts')
+  const note = { title: 'Pieri', subtitle: '#tech-brevita · Finikos', body: 'perchè\nnella struttura', target: {} }
+  assert.deepEqual(noteLines(note, 'Slack'), { app: 'Slack', who: 'Pieri · #tech-brevita · Finikos', text: 'perchè nella struttura' })
+  assert.equal(noteLines({ title: 'Slack', subtitle: 'Acme', body: 'x', target: {} }, 'Slack').who, 'Acme')
+  // Only a leading app name goes: a channel or person named like the app stays.
+  assert.equal(noteLines({ title: 'Robin', subtitle: 'Slack · Acme', body: 'x', target: {} }, 'Slack').who, 'Robin · Slack · Acme')
+  const args = alerterArgs(note, null, 'slack-orca', 'Slack')
+  assert.deepEqual(args.slice(0, 2), ['--title=Slack', '--message=perchè nella struttura'])
+  assert.ok(args.includes('--subtitle=Pieri · #tech-brevita · Finikos'))
 })
