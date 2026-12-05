@@ -48,6 +48,21 @@ Slack in Orca's right sidebar, as yourself. Two screens:
    under it; **Show full transcript** loads the rest. A YouTube or article link shows a card with
    its picture; a click opens it in the browser (Orca's frame cannot embed a video player).
 
+## Accents by holding a vowel
+
+In every text box of the panel, hold a, e, i, o or u for a moment: the letter becomes à, è, ì, ò
+or ù (Italian accents), and no "eeee" comes out. Hold e longer and è becomes é (perché). Capitals
+work the same (È). A short press types the plain letter; Cmd+Z (Ctrl+Z on Linux) undoes one accent at a time.
+
+On a Mac, holding a key opens macOS's own accent menu by default instead of repeating it. For the
+plugin's direct accents, turn that off once and restart Orca:
+
+```sh
+defaults write -g ApplePressAndHoldEnabled -bool false
+```
+
+(`-bool true` brings the menu back.)
+
 ## What is kept between starts
 
 So nothing starts from zero: the channel and people list, the newest page of the 12 most recent
