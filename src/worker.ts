@@ -3,6 +3,10 @@
 import type { OrcaWorkerApi } from 'orca/worker'
 import type { Activity, ActivityItem, Conv, HistoryPage, NotifyTarget, SearchHit, SlackCard, SlackFile, SlackImage, SlackMessage, SlackPreview, SlackUser, TeamData, ThreadItem, Totals, Workspace } from './protocol'
 import { createNotifier, openInOrca } from './notify.ts'
+import { clearCopies, copyToClipboard } from './clip.ts'
+import type { ClipFile } from './clip.ts'
+import { COPY_MAX_BYTES, COPY_MAX_MESSAGES, copyText, pickFiles, textFileName } from './copymsg.ts'
+import type { CopyPart, WantedFile } from './copymsg.ts'
 import type { Note, NotifierOptions } from './notify.ts'
 
 const API = 'https://slack.com/api/'
@@ -557,22 +561,31 @@ export const loadTextLogic = (): Promise<TextLogic | null> =>
 
 /** Slack text as readable plain text, the way the panel shows it: names for mentions and
  *  channels, no mrkdwn markers, :emoji: as emoji. Without the panel's helpers: names, no markers. */
-export function readable(text: string, team: { users: SlackUser[]; convs: Conv[]; selfId: string }, logic: TextLogic | null): string {
+export function readable(text: string, team: { users: SlackUser[]; convs: Conv[]; selfId: string }, logic: TextLogic | null, keepLines = false): string {
+  // `keepLines` (Copy message): a link keeps its address beside its words ("the doc (https://…)").
+  if (keepLines) text = text.replace(/<((?:https?|mailto):[^|>\s]+)\|([^>]+)>/g, (_, url: string, label: string) => (label === url ? `<${url}>` : `${label} (${url})`))
   if (logic) {
     try {
       const ctx = logic.indexTeam(team)
-      const lines: string[] = []
+      const lines: { pre: boolean; s: string }[] = []
       for (const b of logic.parse(text, ctx)) {
-        if (b.t === 'pre') lines.push(b.v ?? '')
-        else for (const l of b.lines ?? []) lines.push(logic.plain(l))
+        if (b.t === 'pre') lines.push({ pre: true, s: b.v ?? '' })
+        else for (const l of b.lines ?? []) lines.push({ pre: false, s: logic.plain(l) })
       }
-      return lines.join(' ').replace(/\s+/g, ' ').trim()
+      // `keepLines`: the message's own lines stay, as Slack shows them; code keeps its indentation.
+      if (keepLines)
+        return lines
+          .map((l) => (l.pre ? l.s.split('\n').map((x) => x.trimEnd()).join('\n') : l.s.replace(/[ \t]+/g, ' ').trimEnd()))
+          .join('\n')
+          .replace(/\n{3,}/g, '\n\n')
+          .trim()
+      return lines.map((l) => l.s).join(' ').replace(/\s+/g, ' ').trim()
     } catch {}
   }
   const users = new Map(team.users.map((u) => [u.id, u]))
   const convs = new Map(team.convs.map((c) => [c.id, c]))
-  return text
-    .replace(/```/g, ' ')
+  const plain = text
+    .replace(/```/g, keepLines ? '' : ' ')
     .replace(/<#([A-Z0-9]+)(?:\|([^>]*))?>/g, (_, id, label) => '#' + (convs.get(id)?.name || label || id))
     .replace(/<@([A-Z0-9]+)(?:\|[^>]*)?>/g, (_, id) => '@' + (users.get(id)?.label ?? id))
     .replace(/<!(here|channel|everyone)[^>]*>/g, '@$1')
@@ -583,8 +596,15 @@ export function readable(text: string, team: { users: SlackUser[]; convs: Conv[]
     .replace(/&lt;/g, '<')
     .replace(/&gt;/g, '>')
     .replace(/&amp;/g, '&')
-    .replace(/\s+/g, ' ')
-    .trim()
+  // With lines kept, the spaces at a line's start stay (code); runs inside a line become one.
+  if (keepLines)
+    return plain
+      .split('\n')
+      .map((l) => l.replace(/(\S)[ \t]{2,}/g, '$1 ').trimEnd())
+      .join('\n')
+      .replace(/\n{3,}/g, '\n\n')
+      .trim()
+  return plain.replace(/\s+/g, ' ').trim()
 }
 
 /**
@@ -752,7 +772,29 @@ export async function deactivate(): Promise<void> {
   await flushWrites()
 }
 
+/**
+ * The clipboard: clip.ts (text, and files on macOS). Tests swap it for a fake that says whether it
+ * takes files, so no osascript runs.
+ */
+type Copier = (text: string, files: ClipFile[], dir: string, options?: { textFile?: string }) => Promise<{ files: boolean }>
+let copier: Copier = copyToClipboard
+let copiesFiles = () => process.platform === 'darwin'
+export function useClipboard(fake: { copy: Copier; files: boolean } | null): void {
+  copier = fake?.copy ?? copyToClipboard
+  copiesFiles = fake ? () => fake.files : () => process.platform === 'darwin'
+}
+/** Where copied files are written for the clipboard (clip.ts deletes them after a day). */
+async function copyDir(): Promise<string> {
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+  return join(tmpdir(), 'slack-orca-copies')
+}
+/** Copy message reads Slack and downloads within this; files not in by then go by name only. */
+const COPY_FILES_MS = 70_000
+
 export default function activate(orca: OrcaWorkerApi): void {
+  // Copied files of an earlier run are deleted once they are a day old.
+  void copyDir().then((d) => clearCopies(d)).catch(() => undefined)
   // A native notification (alerter, on a Mac) opens the chat on a click; else Orca's own is shown.
   const notifier = createNotifier(orca as unknown as Parameters<typeof createNotifier>[0], 'slack-orca', new URL('../assets/notify.png', import.meta.url), testNotify ?? {})
   stopNotifier?.()
@@ -1415,6 +1457,100 @@ export default function activate(orca: OrcaWorkerApi): void {
     const data = toBase64(d.bytes.subarray(index * PIECE, (index + 1) * PIECE))
     if ((index + 1) * PIECE >= d.bytes.length) downloads.delete(String(id))
     return { data }
+  })
+
+
+  /**
+   * "Copy message": the message, or with `whole` the whole thread it starts (parent and every
+   * reply), as text with its files: who, where, when, what. With files (on macOS) the text goes as
+   * a .txt beside them and the clipboard holds files as Finder does, so they paste in Orca too.
+   */
+  orca.panels.handle('message.copy', async ({ teamId, channel, ts, threadTs, whole }) => {
+    if (!isId(channel) || !isTs(ts) || (threadTs != null && !isTs(threadTs))) throw fail('invalid_params', 'Unknown message.')
+    const started = Date.now()
+    const key = await token(teamId)
+    const ws = (await list()).find((w) => w.teamId === teamId)
+    const team = await cachedTeam(teamId)
+    const selfId = selfOf(teamId, await list())
+    const people = { users: team?.users ?? [], convs: team?.convs ?? [], selfId }
+    let raws: Raw[]
+    let cut = false
+    if (whole) {
+      const all = await paged(key, 'conversations.replies', 'messages', { channel, ts, limit: 200 }, Math.ceil(COPY_MAX_MESSAGES / 200) + 1, true)
+      raws = all.slice(0, COPY_MAX_MESSAGES)
+      cut = Boolean(all.cut) || all.length > COPY_MAX_MESSAGES
+    } else {
+      // A reply is read in its thread; a channel message in the channel's history.
+      const inThread = threadTs && threadTs !== ts
+      const got = inThread
+        ? await slack(key, 'conversations.replies', { channel, ts: threadTs, oldest: ts, latest: ts, inclusive: true, limit: 2 })
+        : await slack(key, 'conversations.history', { channel, oldest: ts, latest: ts, inclusive: true, limit: 1 })
+      raws = arr(got.messages).filter((m) => m.ts === ts)
+      if (!raws.length) throw fail('conflict', 'This message is no longer in Slack.')
+    }
+    const conv = people.convs.find((c) => c.id === channel)
+    const users = new Map(people.users.map((u) => [u.id, u]))
+    const label = (id: string | null) => (id ? users.get(id)?.label ?? (id === 'USLACKBOT' ? 'Slackbot' : id) : '')
+    const where =
+      (conv?.kind === 'dm' ? `a DM with ${label(conv.userId) || 'someone'}` : conv?.kind === 'group' ? 'a group DM' : `#${conv?.name || channel}`) + (ws ? ` · ${ws.name}` : '')
+    const logic = await loadTextLogic()
+    const wanted: WantedFile[] = []
+    const parts: CopyPart[] = raws.map((m) => {
+      const files = arr(m.files).filter((f) => f.mode !== 'tombstone' && !f.is_external)
+      for (const f of files) {
+        // Canvases and posts are pages in Slack, not files to download: named only.
+        if (['quip', 'canvas', 'docs', 'space', 'post'].includes(String(f.filetype ?? ''))) continue
+        const url = [f.url_private_download, f.url_private].find((u) => typeof u === 'string' && FILE_HOST.test(u))
+        if (url) wanted.push({ url: String(url), name: String(f.name || f.title || 'file'), size: Number(f.size ?? 0), ts: String(m.ts), html: String(f.mimetype ?? '').startsWith('text/html') })
+      }
+      const who = m.user ? label(String(m.user)) : String(m.username || m.bot_profile?.name || 'bot')
+      return { who, ts: String(m.ts), text: readable(String(m.text ?? ''), people, logic, true), files: files.map((f) => String(f.name || f.title || 'file')) }
+    })
+    const text = copyText(where, parts, Boolean(whole), cut)
+    const dir = await copyDir()
+    const plan = pickFiles(wanted)
+    if (!copiesFiles() || !plan.take.length) {
+      await copier(text, [], dir)
+      return { files: 0, skipped: copiesFiles() ? plan.skipped.length : 0, textOnly: wanted.length > 0 && !copiesFiles(), reason: null }
+    }
+    // A few downloads at once, with the workspace's token; one that fails or comes too late goes by name.
+    const got = new Map<WantedFile, ClipFile>()
+    let bytes = 0
+    let refused = false
+    const queue = [...plan.take]
+    const next = async () => {
+      for (let f = queue.shift(); f; f = queue.shift()) {
+        const left = started + COPY_FILES_MS - Date.now()
+        if (left <= 0) return
+        try {
+          const r = await fetch(f.url, { headers: { Authorization: `Bearer ${key}` }, redirect: 'error', signal: AbortSignal.timeout(left) })
+          // Slack answers a file it will not give with its sign-in page (HTML): refused, unless the
+          // file itself is HTML.
+          if (!r.ok || (!f.html && (r.headers.get('content-type') ?? '').startsWith('text/html'))) {
+            refused = true
+            continue
+          }
+          const data = new Uint8Array(await r.arrayBuffer())
+          if (bytes + data.length > COPY_MAX_BYTES) continue
+          bytes += data.length
+          got.set(f, { name: f.name, data })
+        } catch (e) {
+          // A redirect (Slack's sign-in) or a refusal; a timeout is only "too slow".
+          if ((e as Error).name !== 'TimeoutError' && (e as Error).name !== 'AbortError') refused = true
+        }
+      }
+    }
+    await Promise.all(Array.from({ length: Math.min(3, queue.length) }, next))
+    const files = plan.take.flatMap((f) => (got.has(f) ? [got.get(f) as ClipFile] : []))
+    const textFile = textFileName(where.split(' · ')[0], ts, Boolean(whole))
+    const done = await copier(text, files, dir, { textFile }).catch(async (e: Error) => {
+      if (!files.length || (e as Fail).code === 'unavailable') throw e
+      orca.log(`copy: files not copied: ${e.message}`)
+      return copier(text, [], dir)
+    })
+    const copied = done.files ? files.length : 0
+    const reason = refused ? 'Slack did not give some files (signed out, or the app lacks access to them)' : null
+    return { files: copied, skipped: plan.skipped.length + plan.take.length - copied, textOnly: !copied && wanted.length > 0, reason }
   })
 
   orca.panels.handle('file.vtt', async ({ teamId, url }) => {

@@ -70,6 +70,14 @@ a coloured bar, the title as a link, fields side by side and the footer (buttons
 GIFs from Slack's picker play in the message (Giphy's smaller copy). In the box, pictures and videos show as small squares (a click
 opens them big) and other files as cards with their type and size; hover one for its ✕.
 
+**Copy message** (the copy button on a message): the message's author, place, date, text (mentions
+and channels as names) and, on a Mac, its files. On a thread's first message (with replies) it copies
+the whole thread: every message in order, each with its files, each file once (up to 20 files and
+100 MB; the rest by name). A reply copies only itself. With files, the text goes as a .txt beside
+them and the clipboard holds files as Finder does: pasted in Orca (terminal or chat), Finder or a chat
+they come as files; a plain text field gets the file names. Files need the app's `files:read` scope;
+without it the text alone is copied, and the panel says so. **Copy link** stays as it is.
+
 **Links** ask where to open: **Open in Orca** (Orca's own browser, through Orca's `orca` command line: on a Mac Orca installs it in /usr/local/bin from its Settings; on Linux the desktop app's own copy is used) or **Open in your browser**; tick **Always** to stop asking, Alt (Option) + click to choose again. Without the `orca` command, links open in your browser with a short note.
 
 ## How new messages are found

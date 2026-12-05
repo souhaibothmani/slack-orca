@@ -2,7 +2,7 @@
 // node --experimental-strip-types --test test/
 import assert from 'node:assert/strict'
 import { beforeEach, test } from 'node:test'
-import activate, { publicHttps, OPTIONAL_SCOPES, SCOPES, STATE_VERSION, baseline, compute, deactivate, emptyState, fitPage, flushWrites, loadTextLogic, mergeReplies, pruneMarks, sameItems, noteOf, readable, sinceDay, toHit, useNotifyOptions } from '../src/worker.ts'
+import activate, { publicHttps, OPTIONAL_SCOPES, SCOPES, STATE_VERSION, baseline, compute, deactivate, emptyState, fitPage, flushWrites, loadTextLogic, mergeReplies, pruneMarks, sameItems, noteOf, readable, sinceDay, toHit, useClipboard, useNotifyOptions } from '../src/worker.ts'
 
 const ALL_SCOPES = SCOPES.join(',')
 let calls
@@ -1546,4 +1546,61 @@ test('sameItems compares activity items field by field', () => {
   assert.equal(sameItems([item], [{ ...item, count: 2 }]), false)
   assert.equal(sameItems([item], [{ ...item, preview: { ...item.preview, text: 'b' } }]), false)
   assert.equal(sameItems([item], []), false)
+})
+
+test('copy message: a thread whole (names, dates, its files once), a reply alone, refused files named', async () => {
+  const { ask } = fakeOrca()
+  await ask('ws.connect', { token: 'xoxp-acme' })
+  await ask('team.load', { teamId: 'T1', fresh: true })
+  const file = (id, name, size = 3) => ({ id, name, size, url_private_download: `https://files.slack.com/files-pri/T1-${id}/download/${name}`, mimetype: 'application/pdf' })
+  const parent = { ts: '1.000001', user: 'U2', text: 'Plan for <#C1|general>, see <https://a.example|the doc>', thread_ts: '1.000001', reply_count: 2, files: [file('F1', 'plan.pdf')] }
+  const replies = [
+    { ts: '1.500000', user: 'U1', text: 'ok <@U2>\nsecond line', thread_ts: '1.000001', files: [file('F1', 'plan.pdf')] },
+    { ts: '2.000000', user: 'U2', text: 'done', thread_ts: '1.000001', files: [file('F2', 'secret.pdf')] },
+    { ts: '3.000000', user: 'U1', text: 'code:\n```def f():\n    return 1```', thread_ts: '1.000001', files: [{ ...file('F3', 'report.html'), mimetype: 'text/html' }, { id: 'F4', name: 'Notes', filetype: 'quip', url_private: 'https://files.slack.com/files-pri/T1-F4/notes' }] }
+  ]
+  slackState.replies = (p) => ({ ok: true, messages: [parent, ...replies].filter((m) => (!p.oldest || Number(m.ts) >= Number(p.oldest)) && (!p.latest || Number(m.ts) <= Number(p.latest))) })
+  const slackFetch = globalThis.fetch
+  const downloads = []
+  globalThis.fetch = async (url, init = {}) => {
+    const href = String(url)
+    if (href.startsWith('https://files.slack.com/')) {
+      downloads.push({ href, auth: init.headers?.Authorization })
+      // F2: as Slack answers without files:read, its sign-in page.
+      if (href.includes('F2')) return new Response('<html>sign in</html>', { status: 200, headers: { 'content-type': 'text/html' } })
+      // F3 is an HTML file of its own: copied as it is.
+      if (href.includes('F3')) return new Response('<html>report</html>', { status: 200, headers: { 'content-type': 'text/html' } })
+      return new Response(new Uint8Array([37, 80, 68]), { status: 200, headers: { 'content-type': 'application/pdf' } })
+    }
+    return slackFetch(url, init)
+  }
+  const copies = []
+  useClipboard({ files: true, copy: async (text, files, dir, options) => (copies.push({ text, files: files.map((f) => f.name), textFile: options?.textFile }), { files: files.length > 0 }) })
+  try {
+    const whole = await ask('message.copy', { teamId: 'T1', channel: 'C1', ts: '1.000001', threadTs: '1.000001', whole: true })
+    assert.deepEqual(whole, { files: 2, skipped: 1, textOnly: false, reason: 'Slack did not give some files (signed out, or the app lacks access to them)' })
+    const t = copies[0].text
+    assert.match(t, /^Thread in #general · Acme \(4 messages\)\n\nRobin V\n/)
+    // Code keeps its indentation; a canvas is named, not downloaded.
+    assert.match(t, /def f\(\):\n    return 1/)
+    assert.match(t, /Files: report\.html, Notes/)
+    assert.ok(!downloads.some((d) => d.href.includes('F4')))
+    assert.match(t, /Plan for #general, see the doc \(https:\/\/a\.example\)/)
+    // A reply's own lines stay; mentions are names.
+    assert.match(t, /ok @Robin V\nsecond line/)
+    assert.equal(t.split('----------').length, 4)
+    // plan.pdf once (shared again in a reply), with the workspace's token.
+    assert.deepEqual(copies[0].files, ['plan.pdf', 'report.html'])
+    assert.equal(downloads.filter((d) => d.href.includes('F1')).length, 1)
+    assert.equal(downloads[0].auth, 'Bearer xoxp-acme')
+    assert.match(copies[0].textFile, /^general \d{4}-\d\d-\d\d \d\d\.\d\d thread\.txt$/)
+    // A reply in the thread: that one only.
+    await ask('message.copy', { teamId: 'T1', channel: 'C1', ts: '1.500000', threadTs: '1.000001' })
+    assert.match(copies[1].text, /^Sam in #general · Acme\n[^\n]+\n\nok @Robin V\nsecond line\nFiles: plan\.pdf\n$/)
+    assert.match(copies[1].textFile, /message\.txt$/)
+    await assert.rejects(ask('message.copy', { teamId: 'T1', channel: 'C1', ts: '9.000000', threadTs: '1.000001' }), /no longer in Slack/)
+  } finally {
+    useClipboard(null)
+    globalThis.fetch = slackFetch
+  }
 })

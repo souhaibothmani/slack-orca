@@ -119,6 +119,7 @@ const ICONS = {
   link: '<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>',
   star: '<path d="M11.525 2.295a.53.53 0 0 1 .95 0l2.31 4.679a2.123 2.123 0 0 0 1.595 1.16l5.166.756a.53.53 0 0 1 .294.904l-3.736 3.638a2.123 2.123 0 0 0-.611 1.878l.882 5.14a.53.53 0 0 1-.771.56l-4.618-2.428a2.122 2.122 0 0 0-1.973 0L6.396 21.01a.53.53 0 0 1-.77-.56l.881-5.139a2.122 2.122 0 0 0-.611-1.879L2.16 9.795a.53.53 0 0 1 .294-.906l5.165-.755a2.122 2.122 0 0 0 1.597-1.16z"/>',
   checks: '<path d="M18 6 7 17l-5-5"/><path d="m22 10-7.5 7.5L13 16"/>',
+  copy: '<rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/>',
   thread: '<path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"/><path d="M8 12h8"/><path d="M8 8h5"/>'
 }
 
@@ -1668,6 +1669,29 @@ function copyText(text) {
   return done
 }
 
+/**
+ * "Copy message": the worker puts the message (or, on a thread's first message, the whole thread)
+ * on the clipboard with its files (macOS); pasted in Orca they come as files. Slow with big files:
+ * Orca's longest wait, 120 s.
+ */
+const copying = new Set()
+async function copyMessage(m, whole, anchor) {
+  const k = `${S.nav.team}/${m.ts}`
+  if (copying.has(k)) return
+  copying.add(k)
+  showFlash(anchor, whole ? 'Copying the thread…' : 'Copying…')
+  try {
+    const r = await request('message.copy', { teamId: S.nav.team, channel: S.conv?.channel, ts: m.ts, threadTs: m.threadTs ?? null, whole }, { timeoutMs: 120_000 })
+    const files = r.files === 1 ? '1 file' : `${r.files} files`
+    const left = r.skipped ? ` (${r.skipped} too big or slow: names only)` : ''
+    showFlash(anchor, r.textOnly ? `Copied (text only${r.reason ? `: ${r.reason}` : ''})` : r.files ? `Copied with ${files}${left}` : `Copied${left}`)
+  } catch (error) {
+    showFlash(anchor, `Copy failed: ${error?.message ?? error}`)
+  } finally {
+    copying.delete(k)
+  }
+}
+
 function copyLink(url, anchor) {
   if (!url) {
     S.error = 'No Slack link for this workspace.'
@@ -2334,6 +2358,11 @@ function message(m, prev, { inThread = false } = {}) {
     iconButton('forward', 'Forward', (e) => openForward(m, e.currentTarget)),
     mine && !m.truncated ? iconButton('edit', 'Edit', () => startEdit(m)) : null,
     mine ? iconButton('trash', 'Delete', () => ((S.confirmDelete = m.ts), (S.editing = null), render()), { cls: 'danger' }) : null,
+    // A thread's first message copies the whole thread; a reply (or a message alone) only itself.
+    // In a thread every message belongs to it (its ts), also when Slack left thread_ts out.
+    iconButton('copy', isParent && m.replyCount ? 'Copy thread (all messages and files)' : 'Copy message', (e) =>
+      void copyMessage(inThread && !m.threadTs && S.thread?.ts ? { ...m, threadTs: S.thread.ts } : m, Boolean(isParent && m.replyCount), e.currentTarget)
+    ),
     iconButton('link', m.threadTs === m.ts && m.replyCount ? 'Copy link to thread' : 'Copy link', (e) => copyLink(archiveUrl(ws()?.url, S.conv?.channel, m.ts, m.threadTs), e.currentTarget)),
     iconButton('external', 'Open in Slack', () => open(archiveUrl(ws()?.url, S.conv?.channel, m.ts, m.threadTs)))
   )

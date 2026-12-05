@@ -67,6 +67,15 @@ declare module 'orca' {
     'conv.open': { input: { teamId: string; userId: string }; output: { conv: Conv } }
     'link.orca': { input: { url: string }; output: { ok: true } }
     'emoji.reactions': { input: { teamId: string }; output: { scope: boolean; counts: Record<string, number>; items: number; truncated: boolean } }
+    /**
+     * Copies a message (or with `whole` the thread it starts) with its files: the text as a .txt and
+     * the files, as Finder copies them (macOS). `skipped`: files over the limits or too slow, by
+     * name only; `reason`: why files were left out, when Slack refused them.
+     */
+    'message.copy': {
+      input: { teamId: string; channel: string; ts: string; threadTs?: string | null; whole?: boolean }
+      output: { files: number; skipped: number; textOnly: boolean; reason: string | null }
+    }
     'reaction.set': { input: { teamId: string; channel: string; ts: string; name: string; on: boolean }; output: { ok: true } }
     /** A Slack-hosted thumbnail as a data: URL (the panel cannot fetch, and Slack wants the token). */
     'file.thumb': { input: { teamId: string; url: string }; output: { dataUrl: string } }

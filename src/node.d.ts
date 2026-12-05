@@ -36,3 +36,33 @@ declare module 'node:child_process' {
     kill(): void
   }
 }
+declare module 'node:os' {
+  export function tmpdir(): string
+}
+
+declare module 'node:child_process' {
+  /** clip.ts: text on stdin, the answer on stdout. */
+  export function spawn(
+    file: string,
+    args: string[],
+    options: { stdio: ['pipe', 'pipe', 'ignore'] }
+  ): {
+    stdin: { end(data: string): void; on(event: 'error', listener: (error: Error) => void): void } | null
+    stdout: { on(event: 'data', listener: (chunk: unknown) => void): void } | null
+    on(event: 'error', listener: (error: Error) => void): void
+    on(event: 'close', listener: (code: number | null) => void): void
+    kill(): void
+  }
+}
+
+declare module 'node:fs/promises' {
+  export function mkdir(path: string, options: { recursive: boolean; mode?: number }): Promise<string | undefined>
+  export function writeFile(path: string, data: Uint8Array | string, options?: { mode?: number }): Promise<void>
+  export function readdir(path: string): Promise<string[]>
+  export function rm(path: string, options: { recursive: boolean; force: boolean }): Promise<void>
+  export function stat(path: string): Promise<{ mtimeMs: number }>
+}
+
+declare module 'node:path' {
+  export function join(...parts: string[]): string
+}
