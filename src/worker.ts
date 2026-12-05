@@ -796,7 +796,7 @@ export default function activate(orca: OrcaWorkerApi): void {
   // Copied files of an earlier run are deleted once they are a day old.
   void copyDir().then((d) => clearCopies(d)).catch(() => undefined)
   // A native notification (alerter, on a Mac) opens the chat on a click; else Orca's own is shown.
-  const notifier = createNotifier(orca as unknown as Parameters<typeof createNotifier>[0], 'slack-orca', new URL('../assets/notify.png', import.meta.url), testNotify ?? {})
+  const notifier = createNotifier(orca as unknown as Parameters<typeof createNotifier>[0], 'slack-orca', new URL('../assets/notify.png', import.meta.url), { app: 'Slack', ...testNotify })
   stopNotifier?.()
   stopNotifier = () => notifier.dispose()
   const teams = new Map<string, TeamData>()

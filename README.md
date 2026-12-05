@@ -109,8 +109,9 @@ An open chat also asks for its newest messages every 6 s while the panel is visi
 ## Notifications
 
 A new DM, group DM or mention of you shows a desktop notification (not for the chat open in a
-visible panel). It shows who wrote, where (`#channel · Workspace`, `Direct message · Workspace`,
-`Group DM · Workspace`, with ` · thread` for a thread reply) and the text, with names for mentions.
+visible panel). It shows three lines: the app (Slack), who wrote and where (`#channel · Workspace`,
+`Direct message · Workspace`, `Group DM · Workspace`, with ` · thread` for a thread reply), and the
+text, with names for mentions.
 
 On a Mac, install `alerter` once (version 26 or later; `brew upgrade alerter` if older) for native
 notifications with the plugin's icon:
@@ -123,8 +124,9 @@ The first one makes macOS ask to allow notifications from alerter: allow them. A
 notification brings Orca to the front, on the right workspace and chat, scrolled to the message;
 a reply opens its thread. New messages of one chat replace the chat's earlier notification.
 
-Without alerter (or off a Mac), Orca's own notification is shown (title and text only, and Orca
-tells the plugin nothing about a click). The panel then opens that chat if you come back to it
+Without alerter (or off a Mac), Orca's own notification is shown: "Slack" as its title (after the
+plugin id Orca puts in front), who and where on the first line of the text, then the message; Orca
+tells the plugin nothing about a click. The panel then opens that chat if you come back to it
 within a minute.
 
 The status bar shows `# N`: the unread DMs, group DMs and mentions of every connected workspace
