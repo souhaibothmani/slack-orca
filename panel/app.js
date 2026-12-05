@@ -2,6 +2,7 @@
 // (`orca.plugin.request` / `orca.plugin.on`), which is the part that calls Slack.
 // Screens: Connect -> Conversations -> Conversation -> Thread, with a back button.
 import { keep, kept, keptLoaded, loadKept, onKeptLate } from './keep.js'
+import { installAccents } from './accent.js'
 import { openLink } from './links.js'
 import {
   MANIFEST_TEXT,
@@ -4153,3 +4154,6 @@ try {
     if (key === EMOJI_KEY) void loadEmojiUsage().then(() => render())
   })
 } catch {}
+
+// Hold a vowel for its Italian accent (à è ì ò ù, then é), in every text box.
+installAccents()
