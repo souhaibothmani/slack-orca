@@ -229,6 +229,22 @@ export function topEmoji(usage, n = 5) {
     .map(([k]) => k)
 }
 
+/** The pinned favourites: they head "Frequently used" always, in this order. */
+export const PINNED_EMOJI = ['fire', '+1', 'white_check_mark', '100', 'pray']
+
+/**
+ * The "Frequently used" row: the pinned emoji first, then your most used ones while the row has
+ * room (`n` long, as before).
+ */
+export function frequentEmoji(usage, n = 5) {
+  const out = PINNED_EMOJI.slice(0, n)
+  for (const k of topEmoji(usage, n + PINNED_EMOJI.length)) {
+    if (out.length >= n) break
+    if (!out.includes(k)) out.push(k)
+  }
+  return out
+}
+
 /** Names for the reaction picker: the common ones first, then every emoji whose name matches. */
 export function searchEmoji(query, limit = 48) {
   const q = String(query).trim().toLowerCase()

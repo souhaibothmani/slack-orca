@@ -2530,13 +2530,6 @@ img.ws-logo {
   text-decoration: underline;
 }
 
-/* Under the favourites when the Slack app cannot read your reactions. */
-.emoji-note {
-  grid-column: 1 / -1;
-  padding: 2px 4px 6px;
-  line-height: 1.3;
-}
-
 /* ---------- app attachments (Linear, GitHub…) and pictures in messages ---------- */
 
 .cards {

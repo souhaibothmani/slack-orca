@@ -292,12 +292,17 @@ await page.keyboard.press('Enter')
 await page.waitForTimeout(200)
 const lastReact = (await get('__reactions')).at(-1)
 if (lastReact?.name !== 'fire' || !lastReact.on) fail('Enter in emoji search: ' + JSON.stringify(lastReact))
-// The emoji used head the picker, under "Frequently used", the most used first.
+// "Frequently used" is fire, +1, check, 100, pray in this order, whatever was used, with no note.
 await page.locator('.msg', { hasText: 'Thanks!' }).hover()
 await page.locator('.msg', { hasText: 'Thanks!' }).locator('.actions [aria-label="Add reaction"]').click()
 await page.waitForSelector('.emoji-section >> text=Frequently used')
-const favs = await page.locator('.emoji-pop .emoji-grid .emoji').evaluateAll((els) => els.slice(0, 2).map((e) => e.getAttribute('aria-label')).sort())
-if (favs.join('|') !== 'fire|tada') fail('frequently used: ' + favs.join('|'))
+const favs = await page.locator('.emoji-pop .emoji-grid').evaluate((g) => {
+  const out = []
+  for (let el = g.querySelector('.emoji-section').nextElementSibling; el && el.classList.contains('emoji'); el = el.nextElementSibling) out.push(el.getAttribute('aria-label'))
+  return out
+})
+if (favs.join('|') !== 'fire|+1|white_check_mark|100|pray') fail('frequently used: ' + favs.join('|'))
+if (await page.isVisible('.emoji-pop >> text=reactions:read')) fail('picker still shows the reactions:read note')
 await snap('5b-emoji-favourites')
 await page.keyboard.press('Escape')
 if (!(await get('__focus')).includes('C2')) fail('open chat not told to the worker')

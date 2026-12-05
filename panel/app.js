@@ -36,7 +36,7 @@ import {
   addUsage,
   countEmoji,
   emojiKey,
-  topEmoji
+  frequentEmoji
 } from './logic.js'
 import { appendQuote, buildRich, caretText, caretToEnd, insertChip, insertLink, insertPlain, leaveQuote, serializeRich, toggleCode, toggleQuote, wholeWords } from './rich.js'
 
@@ -283,10 +283,8 @@ const S = {
   emojiQuery: '',
   /** The emoji picker of a message box: { field, at (the caret, as plain positions), query }. */
   emojiInto: null,
-  /** Emoji used, { name: { n, at } }: the most used five head the pickers. */
+  /** Emoji used, { name: { n, at } }: they follow the pinned ones in the pickers when there is room. */
   emojiUsage: {},
-  /** Workspaces whose Slack app lacks reactions:read: the favourites cannot count your reactions. */
-  noReactionScope: new Set(),
   /** Files waiting to be sent, per composer: key -> [{ id, file }]. */
   attach: new Map(),
   /** Thumbnail url -> data: URL, 'loading' or 'error'. */
@@ -382,12 +380,8 @@ async function seedEmojiUsage() {
       const answer = await request('emoji.reactions', { teamId: w.teamId }, { timeoutMs: 120_000 }).catch(() => null)
       // Cut by Slack's rate limit: nothing counted, all read again next time (no count twice).
       if (!answer || answer.truncated) continue
-      if (!answer.scope) {
-        // The Slack app has no reactions:read yet: asked again after Add workspace or the next start.
-        S.noReactionScope.add(w.teamId)
-        continue
-      }
-      S.noReactionScope.delete(w.teamId)
+      // The Slack app has no reactions:read yet: asked again after Add workspace or the next start.
+      if (!answer.scope) continue
       const counts = {}
       for (const [name, c] of Object.entries(answer.counts)) {
         const k = emojiKey(name)
@@ -403,7 +397,7 @@ async function seedEmojiUsage() {
 
 /** The emoji grid of a picker: with no search, "Frequently used" first, then the rest. */
 function emojiGrid(query, names, pick, extra = {}) {
-  const favs = query ? [] : topEmoji(S.emojiUsage, 5)
+  const favs = query ? [] : frequentEmoji(S.emojiUsage)
   const button = (n) => h('button', { class: 'emoji', 'aria-label': n, 'data-tip': `:${n}:`, ...extra, onclick: () => pick(n) }, emoji(n))
   if (!favs.length) return h('div', { class: 'emoji-grid' }, names.map(button), names.length ? null : h('span', { class: 'muted' }, 'No emoji.'))
   const rest = names.filter((n) => !favs.includes(n))
@@ -412,9 +406,6 @@ function emojiGrid(query, names, pick, extra = {}) {
     { class: 'emoji-grid' },
     h('div', { class: 'emoji-section' }, 'Frequently used'),
     favs.map(button),
-    S.noReactionScope.has(S.nav.team)
-      ? h('div', { class: 'emoji-note muted' }, 'Your reactions are not counted: add reactions:read to the Slack app (see the README).')
-      : null,
     h('div', { class: 'emoji-section' }, 'All'),
     rest.map(button)
   )
@@ -1885,8 +1876,8 @@ function emojiPicker(m) {
         if (e.key === 'Escape') return (S.emojiFor = null), render()
         if (e.key !== 'Enter') return
         const now = S.emojiQuery.trim().toLowerCase()
-        // With no search, the first shown is the most used.
-        const best = (now ? null : topEmoji(S.emojiUsage, 1)[0]) ?? searchEmoji(now, 1)[0]
+        // With no search, the first shown: the first of "Frequently used".
+        const best = (now ? null : frequentEmoji(S.emojiUsage)[0]) ?? searchEmoji(now, 1)[0]
         const target = [...(S.conv?.messages ?? []), ...(S.thread?.messages ?? [])].find((x) => x.ts === S.emojiFor)
         if (best && target) react(target, best)
       }
@@ -2547,7 +2538,7 @@ function emojiIntoPicker(field) {
         if (e.key !== 'Enter' || !S.emojiInto) return
         e.preventDefault()
         const q = S.emojiInto.query.trim().toLowerCase()
-        const best = (q ? null : topEmoji(S.emojiUsage, 1)[0]) ?? searchEmoji(q, 1)[0]
+        const best = (q ? null : frequentEmoji(S.emojiUsage)[0]) ?? searchEmoji(q, 1)[0]
         if (best) insertEmoji(best)
       }
     }),

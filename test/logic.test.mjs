@@ -309,3 +309,15 @@ test('emoji you use most (Slack names)', async () => {
   const u = addUsage(addUsage({}, { tada: 2, pray: 1 }, 1), { pray: 1, fire: 1 }, 2)
   assert.deepEqual(topEmoji(u, 2), ['pray', 'tada'])
 })
+
+test('frequently used: fire, +1, check, 100, pray always first; counted ones only with room', async () => {
+  const { frequentEmoji, addUsage, emoji } = await import('../panel/logic.js')
+  const pinned = ['fire', '+1', 'white_check_mark', '100', 'pray']
+  for (const n of pinned) assert.ok(emoji(n), n)
+  assert.deepEqual(frequentEmoji({}), pinned)
+  const u = addUsage({}, { tada: 9, eyes: 5, fire: 20 })
+  // The row keeps its five: the counted ones do not push a pinned one out.
+  assert.deepEqual(frequentEmoji(u), pinned)
+  // A longer row: the most used after the pinned ones, without repeats.
+  assert.deepEqual(frequentEmoji(u, 7), [...pinned, 'tada', 'eyes'])
+})
