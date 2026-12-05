@@ -1,6 +1,7 @@
 // The Slack panel: plain DOM in Orca's sandboxed frame. It talks only to the plugin's own worker
 // (`orca.plugin.request` / `orca.plugin.on`), which is the part that calls Slack.
 // Screens: Connect -> Conversations -> Conversation -> Thread, with a back button.
+import { keep, kept, keptLoaded, loadKept, onKeptLate } from './keep.js'
 import { openLink } from './links.js'
 import {
   MANIFEST_TEXT,
@@ -44,8 +45,17 @@ const orca = window.orca
 try {
   document.execCommand('styleWithCSS', false, false)
 } catch {}
+// Parts of the panel's kept state (keep.js): it lasts when Orca closes the panel for another one.
 const NAV_KEY = 'slack.nav'
 const FOLD_KEY = 'slack.collapsed'
+const SPEED_KEY = 'slack.speed'
+const DRAFTS_KEY = 'slack.drafts'
+const EDIT_KEY = 'slack.editing'
+/** Drafts kept, newest last, and the characters kept per text: the kept state stays small. */
+const DRAFTS_KEPT = 30
+const TEXT_KEPT = 20_000
+/** All kept drafts together stay under this many characters: past it the oldest go. */
+const DRAFTS_CHARS = 200_000
 /** Direct messages listed before "Show more". */
 const DMS_SHOWN = 15
 /**
@@ -155,22 +165,73 @@ function h(tag, props, ...children) {
 
 // ---------- state ----------
 
+/** The screen kept from last time: a chat, a thread (with where Back goes), the Threads list or the home. */
 function loadNav() {
-  try {
-    const nav = JSON.parse(localStorage.getItem(NAV_KEY) || 'null')
-    if (nav && typeof nav.team === 'string') {
-      // A thread is not restored: reopen on its conversation.
-      if (nav.screen === 'thread' || nav.screen === 'conv') return { screen: 'conv', team: nav.team, channel: nav.channel }
-      return { screen: 'home', team: nav.team }
-    }
-  } catch {}
-  return { screen: 'home', team: null }
+  const nav = kept(NAV_KEY)
+  if (!nav || typeof nav.team !== 'string') return { screen: 'home', team: null }
+  const { team, channel, thread, from } = nav
+  if (nav.screen === 'thread' && typeof channel === 'string' && typeof thread === 'string') {
+    return { screen: 'thread', team, channel, thread, ...(from === 'home' || from === 'threads' ? { from } : {}) }
+  }
+  // The members list opens again on its conversation; a search on the home.
+  if ((nav.screen === 'conv' || nav.screen === 'members') && typeof channel === 'string') return { screen: 'conv', team, channel }
+  if (nav.screen === 'threads') return { screen: 'threads', team }
+  return { screen: 'home', team }
+}
+
+/** Drafts kept from last time: key -> { text, tokens, broadcast }, oldest first. */
+function loadDrafts() {
+  const out = new Map()
+  const list = kept(DRAFTS_KEY)
+  if (!Array.isArray(list)) return out
+  for (const item of list) {
+    const [key, d] = Array.isArray(item) ? item : []
+    if (typeof key !== 'string' || typeof d?.text !== 'string') continue
+    out.set(key, { text: d.text, tokens: Array.isArray(d.tokens) ? d.tokens : [], broadcast: d.broadcast === true })
+  }
+  return out
+}
+
+const hasText = (text) => Boolean(text?.replace(/[\u200b\s]/g, ''))
+
+/** What is typed goes to the kept state: `key`, the draft just typed in, becomes the newest. Empty
+ *  drafts are not kept; past DRAFTS_KEPT or DRAFTS_CHARS the oldest go. A draft longer than TEXT_KEPT
+ *  is not kept at all (cut, it could be sent cut or break a mention). Files are never kept. */
+function keepDrafts(key) {
+  const d = key && S.drafts.get(key)
+  if (d) {
+    S.drafts.delete(key)
+    S.drafts.set(key, d)
+  }
+  const list = [...S.drafts]
+    .filter(([, x]) => hasText(x.text) && x.text.length <= TEXT_KEPT)
+    .slice(-DRAFTS_KEPT)
+    .map(([k, x]) => [k, { text: x.text, tokens: x.tokens, broadcast: x.broadcast }])
+  // Each entry's length once (+1 for its comma), not the whole list again per entry dropped.
+  const sizes = list.map((x) => JSON.stringify(x).length + 1)
+  let chars = sizes.reduce((a, b) => a + b, 1)
+  while (list.length && chars > DRAFTS_CHARS) {
+    list.shift()
+    chars -= sizes.shift()
+  }
+  keepPart(DRAFTS_KEY, list.length ? list : undefined)
+}
+
+/** Parts changed before the stored ones were merged in, with their value: kept only after the merge
+ *  (mergeLate()), or they would write over the stored ones (saved drafts lost). */
+const held = new Map()
+/** The stored parts are in this panel's state: true after a start that read them, or after mergeLate(). */
+let merged = false
+function keepPart(part, value) {
+  if (merged) keep(part, value)
+  else held.set(part, value)
 }
 
 const S = {
   /** null until ws.list answers. */
   workspaces: null,
-  nav: loadNav(),
+  /** Filled from the kept state at the start (start()). */
+  nav: { screen: 'home', team: null },
   /** teamId -> TeamData, and people found later by history pages. */
   teams: new Map(),
   extra: new Map(),
@@ -200,7 +261,7 @@ const S = {
   forward: null,
   forwarded: null,
   /** Playback speed for audio, kept in this browser. */
-  speed: loadSpeed(),
+  speed: 1,
   /** vtt url -> full transcript text, or 'loading'. */
   transcripts: new Map(),
   /** Preview image url -> data: URL, 'loading' or 'error'. */
@@ -215,7 +276,7 @@ const S = {
   activity: new Map(),
   totals: {},
   /** Home sections folded away, as in Slack: { channels, dms }. */
-  folded: loadFolded(),
+  folded: {},
   /** The open profile card and reaction picker: the message ts they hang under. */
   profile: null,
   emojiFor: null,
@@ -434,20 +495,13 @@ async function readAll(part) {
 const SPEEDS = [1, 1.2, 1.5, 2]
 
 function loadSpeed() {
-  try {
-    const v = Number(localStorage.getItem('slack.speed'))
-    return SPEEDS.includes(v) ? v : 1
-  } catch {
-    return 1
-  }
+  const v = Number(kept(SPEED_KEY))
+  return SPEEDS.includes(v) ? v : 1
 }
 
 function loadFolded() {
-  try {
-    return JSON.parse(localStorage.getItem(FOLD_KEY) || '{}') || {}
-  } catch {
-    return {}
-  }
+  const v = kept(FOLD_KEY)
+  return v && typeof v === 'object' && !Array.isArray(v) ? v : {}
 }
 
 /** Muted channels start folded, as Slack keeps them out of the way. */
@@ -455,9 +509,7 @@ const isFolded = (section) => (section === 'muted' ? S.folded.muted !== false : 
 
 function fold(section) {
   S.folded = { ...S.folded, [section]: !isFolded(section) }
-  try {
-    localStorage.setItem(FOLD_KEY, JSON.stringify(S.folded))
-  } catch {}
+  keepPart(FOLD_KEY, S.folded)
   render()
 }
 
@@ -501,9 +553,7 @@ function go(nav) {
   S.emojiFor = null
   S.linkFor = null
   S.emojiInto = null
-  try {
-    localStorage.setItem(NAV_KEY, JSON.stringify(nav))
-  } catch {}
+  // render() keeps the new screen (keepPlace).
   render()
 }
 
@@ -655,7 +705,7 @@ async function loadWorkspaces() {
   void loadIcons()
 }
 
-/** `startup`: reopen the conversation saved in the nav. Later calls (another panel added or removed
+/** `startup`: reopen the screen saved in the nav (reopen()). Later calls (another panel added or removed
  *  a workspace) leave the open screen alone unless its workspace is gone. */
 function setWorkspaces(list, startup = false) {
   S.workspaces = list
@@ -668,10 +718,59 @@ function setWorkspaces(list, startup = false) {
     S.thread = null
     S.nav = { screen: 'home', team: list[0].teamId }
   }
+  // Drafts of a workspace that was removed go too.
+  const teams = new Set(list.map((w) => w.teamId))
+  let dropped = false
+  for (const key of [...S.drafts.keys()]) if (!teams.has(key.split(':')[0])) dropped = S.drafts.delete(key)
+  if (dropped) keepDrafts()
   render()
   if (S.nav.team && !S.teams.has(S.nav.team)) void loadTeam()
   if (S.nav.team && !S.activity.has(S.nav.team)) void loadActivity(S.nav.team)
-  if (startup && S.nav.screen === 'conv') void openConv(S.nav.channel)
+  if (startup) void reopen()
+}
+
+/** Slack's answer for a chat or thread that is gone, or that you left. */
+const isGone = (e) =>
+  e?.code === 'invalid_params' || e?.code === 'not_found' || /channel_not_found|thread_not_found|not_in_channel|is_archived|message_not_found/.test(String(e?.message))
+
+/** The edit kept from last time, given back once its chat is open again (see reopen). */
+let pendingEdit = null
+/** False until the kept state is in: no draw before that writes over it. */
+let booted = false
+
+/**
+ * The start: the chat, thread or Threads list open when the panel closed, opened again, with an edit
+ * that was in progress. A chat or thread that is gone falls back to the home, with no error.
+ */
+async function reopen() {
+  const nav = S.nav
+  const edit = pendingEdit
+  try {
+    if (nav.screen === 'threads') return void (await openThreads())
+    if (nav.screen !== 'conv' && nav.screen !== 'thread') return
+    if (nav.screen === 'thread') {
+      // A thread needs its conversation under it: Back goes there when it came from neither list.
+      S.conv = { key: convKey(nav.channel), channel: nav.channel, messages: [], hasMore: false, loaded: false }
+      await openThread(nav.thread, nav.from)
+    } else await openConv(nav.channel)
+    const open = nav.screen === 'thread' ? S.thread : S.conv
+    // Moved on meanwhile: what is on screen now is theirs.
+    if (S.nav.channel !== nav.channel || S.nav.screen !== nav.screen || S.nav.thread !== nav.thread) return
+    if (open?.failed && isGone(open.failed)) {
+      S.conv = null
+      S.thread = null
+      S.error = null
+      return go({ screen: 'home', team: nav.team })
+    }
+    if (edit && S.conv?.key === edit.key && (edit.thread ?? null) === (nav.thread ?? null) && open.messages.some((m) => m.ts === edit.ts && !m.pending)) {
+      // Kept, not typed here: a notification may still take the panel away from it (writing()).
+      S.editing = { ts: edit.ts, text: edit.text, kept: true }
+      render()
+    }
+  } finally {
+    pendingEdit = null
+    render()
+  }
 }
 
 async function connect(token) {
@@ -784,8 +883,9 @@ const refreshConv = single(async (quiet = false) => {
   const [teamId, channel] = conv.key.split(':')
   // The first answer after opening also says where you had read up to.
   const first = !conv.fetched
-  const answer = await run(() => request('history.load', { teamId, channel, ...(first ? { readMark: true } : {}) }), quiet)
+  const answer = await run(() => request('history.load', { teamId, channel, ...(first ? { readMark: true } : {}) }).catch((e) => Promise.reject((conv.failed = e))), quiet)
   if (!answer || S.conv !== conv) return
+  conv.failed = null
   const people = addUsers(teamId, answer.users)
   if (first) {
     conv.fetched = true
@@ -907,8 +1007,9 @@ const refreshThread = single(async (quiet = false, poll = false) => {
   const thread = S.thread
   if (!thread) return
   const [teamId, channel, ts] = thread.key.split(':')
-  const answer = await run(() => request('thread.load', { teamId, channel, ts, ...(poll ? { poll: true } : {}) }), quiet)
+  const answer = await run(() => request('thread.load', { teamId, channel, ts, ...(poll ? { poll: true } : {}) }).catch((e) => Promise.reject((thread.failed = e))), quiet)
   if (!answer || S.thread !== thread) return
+  thread.failed = null
   const people = addUsers(teamId, answer.users)
   thread.messages = withLocal(thread.key, answer.messages)
   thread.hasMore = answer.hasMore
@@ -1117,6 +1218,8 @@ async function send() {
       d.tokens = []
       // As in Slack, "Also send to" applies to one reply.
       d.broadcast = false
+      S.drafts.delete(key)
+      keepDrafts()
       const field = document.querySelector(`[data-k="${CSS.escape('compose:' + key)}"]`)
       if (field) field.replaceChildren()
     }
@@ -1353,6 +1456,7 @@ function quoteMessage(m) {
 function startEdit(m) {
   // The box is built from the message's Slack text, formats and mentions included.
   S.editing = { ts: m.ts, text: m.text }
+  typedHere.delete('edit')
   S.confirmDelete = null
   render()
   const field = fieldEl('edit')
@@ -1939,9 +2043,7 @@ function setSpeed(v) {
   S.speed = v
   audioEl.defaultPlaybackRate = v
   audioEl.playbackRate = v
-  try {
-    localStorage.setItem('slack.speed', String(v))
-  } catch {}
+  keepPart(SPEED_KEY, v)
   render()
 }
 
@@ -2328,6 +2430,9 @@ function syncField(field) {
   if (!el || !state) return
   if (!el.textContent.replace(/[\u200b\s]/g, '') && !el.querySelector('[data-token], a, code')) el.replaceChildren()
   state.text = serializeRich(el)
+  typedHere.add(field)
+  if (field === 'edit') keepPlace()
+  else keepDrafts(field.slice('compose:'.length))
 }
 
 const COMMANDS = { bold: 'bold', italic: 'italic', strike: 'strikeThrough' }
@@ -3408,13 +3513,18 @@ async function jumpTo(hit) {
 /** The last notification target opened: a click posts it and a returning panel asks for it too. */
 let lastTarget = { key: '', at: 0 }
 
-/** A message being written (text or files in the open message box, or an edit): a notification
- *  must not take the person away from it. */
+/** The boxes typed in since this frame started ('compose:<key>' or 'edit'). */
+const typedHere = new Set()
+
+/** A message being written (text typed in the open message box since the panel opened, files in
+ *  it, or an edit): a notification must not take the person away from it. A draft kept from last
+ *  time does not count: it stays kept, and the notification's chat opens. An edit kept from last
+ *  time, not typed in here, gives way to the notification: it is closed, and no longer kept. */
 function writing() {
-  if (S.editing) return true
+  if (S.editing && (!S.editing.kept || typedHere.has('edit'))) return true
   if (S.nav.screen !== 'conv' && S.nav.screen !== 'thread') return false
   const key = draftKey()
-  return Boolean(S.drafts.get(key)?.text?.replace(/[\u200b\s]/g, '')) || attached(key).length > 0
+  return (typedHere.has('compose:' + key) && hasText(S.drafts.get(key)?.text)) || attached(key).length > 0
 }
 
 /** Opens what a notification points to: its chat at the message, its thread for a reply, or
@@ -3611,7 +3721,7 @@ function threadScreen() {
   const broadcast = h(
     'label',
     { class: `also${d.broadcast ? ' on' : ''}` },
-    h('input', { type: 'checkbox', class: 'also-box', checked: d.broadcast, onchange: (e) => ((d.broadcast = e.target.checked), render()) }),
+    h('input', { type: 'checkbox', class: 'also-box', checked: d.broadcast, onchange: (e) => ((d.broadcast = e.target.checked), keepDrafts(draftKey()), render()) }),
     h('span', { class: 'also-check', 'aria-hidden': 'true' }, icon('check')),
     h('span', {}, `Also send to ${where}`)
   )
@@ -3644,8 +3754,27 @@ let lastScreen = ''
 /** How many times the page was drawn: a quiet run() draws again only when someone drew meanwhile. */
 let renders = 0
 
+/** The screen and an edit in progress, kept when they change (every draw asks). */
+let keptNav = ''
+let keptEdit = ''
+function keepPlace() {
+  if (!booted) return
+  const nav = JSON.stringify(S.nav)
+  if (nav !== keptNav) keepPart(NAV_KEY, S.nav)
+  keptNav = nav
+  // An edit kept from last time waits for its chat (reopen): not dropped meanwhile.
+  if (pendingEdit) return
+  const e = S.editing
+  // An edit too long to keep whole is not kept, as a draft (keepDrafts).
+  const edit = e && S.conv && e.text.length <= TEXT_KEPT ? { key: S.conv.key, thread: S.nav.screen === 'thread' ? S.nav.thread : null, ts: e.ts, text: e.text } : undefined
+  const text = JSON.stringify(edit ?? null)
+  if (text !== keptEdit) keepPart(EDIT_KEY, edit)
+  keptEdit = text
+}
+
 function render() {
   renders += 1
+  keepPlace()
   const active = document.activeElement
   const key = active && active.dataset ? active.dataset.k : undefined
   const sel = key && 'selectionStart' in active ? [active.selectionStart, active.selectionEnd] : null
@@ -3925,8 +4054,72 @@ orca.plugin.on('conv.touched', ({ teamId, channel }) => {
   else if (S.nav.screen === 'conv') void refreshConv(true)
 })
 
+/** The kept state first (the skeleton shows meanwhile), then the workspaces and the kept screen. */
+async function start() {
+  // Registered first: the stored parts may come in late (slow or failed read; keep.js tries again).
+  onKeptLate(mergeLate)
+  await loadKept()
+  S.nav = loadNav()
+  S.speed = loadSpeed()
+  S.folded = loadFolded()
+  addKeptDrafts()
+  const edit = kept(EDIT_KEY)
+  if (edit && typeof edit.key === 'string' && typeof edit.ts === 'string' && typeof edit.text === 'string') pendingEdit = edit
+  keptNav = JSON.stringify(S.nav)
+  keptEdit = JSON.stringify(pendingEdit ?? null)
+  booted = true
+  // Read in time (or late but before this ran): the reads above had them, nothing to merge.
+  if (keptLoaded()) merged = true
+  await loadWorkspaces()
+  // No workspace list, so no reopen(): the kept edit is not held back for ever.
+  if (!S.workspaces) pendingEdit = null
+}
+
+/** Kept drafts go in where nothing was typed here (a draft typed, emptied or sent here wins), but
+ *  not those of a workspace that was removed. The keys taken. */
+function addKeptDrafts() {
+  const teams = S.workspaces && new Set(S.workspaces.map((w) => w.teamId))
+  const drafts = new Map()
+  for (const [key, d] of loadDrafts()) {
+    if (typedHere.has('compose:' + key) || (teams && !teams.has(key.split(':')[0]))) continue
+    drafts.set(key, d)
+  }
+  const taken = [...drafts.keys()]
+  // Older than what was typed here: first, so they go first past the limits.
+  for (const [key, d] of S.drafts) if (!drafts.has(key)) drafts.set(key, d)
+  S.drafts = drafts
+  return taken
+}
+
+/**
+ * The stored parts came in after the start went on without them (keep.js calls this once, in the
+ * same task, so no key or click comes between): merged with what changed meanwhile, and only then
+ * written. Drafts: the stored ones are added. The other parts: changed here, this value wins; else
+ * the stored one (speed, folds) is taken.
+ */
+function mergeLate() {
+  // Before start() read the kept state: start() sees them in and has nothing to merge.
+  if (merged || !booted) return
+  merged = true
+  for (const key of addKeptDrafts()) {
+    // An open box shows the stored draft: drawn again, not kept as it was.
+    fieldEl('compose:' + key)?.removeAttribute('data-keep')
+  }
+  if (!held.has(SPEED_KEY)) {
+    S.speed = loadSpeed()
+    audioEl.defaultPlaybackRate = S.speed
+    audioEl.playbackRate = S.speed
+  }
+  if (!held.has(FOLD_KEY)) S.folded = loadFolded()
+  held.delete(DRAFTS_KEY)
+  for (const [part, value] of held) keep(part, value)
+  held.clear()
+  keepDrafts()
+  render()
+}
+
 render()
-const started = loadWorkspaces()
+const started = start()
 void started.then(() => {
   void seedEmojiUsage()
   void openPending()

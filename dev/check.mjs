@@ -2,11 +2,11 @@
 // every screen plus the checks a unit test cannot see (picker keys, focus across polls, sends).
 //
 //   python3 -m http.server 8766 --bind 127.0.0.1 --directory .   (from the repo root)
-//   CHROME=/path/to/chrome-headless-shell node dev/check.mjs out/
+//   CHROME=/path/to/chrome-headless-shell node dev/check.mjs out/   (PORT=8767 for another port)
 // Needs playwright-core installed next to it (npm i playwright-core); not a repo dependency.
 import { chromium } from 'playwright-core'
 const out = process.argv[2] || '.'
-const url = 'http://127.0.0.1:8766/dev/harness.html'
+const url = `http://127.0.0.1:${process.env.PORT || 8766}/dev/harness.html`
 const browser = await chromium.launch({ executablePath: process.env.CHROME })
 const page = await browser.newPage({ viewport: { width: 380, height: 760 }, deviceScaleFactor: 2 })
 const errors = []
@@ -29,7 +29,7 @@ const composeHtml = () => page.locator(compose).innerHTML()
 
 // Connect: a bad token shows the error and keeps the field, a good one opens the workspace.
 await page.goto(url + '#connect')
-await page.evaluate(() => localStorage.clear())
+await page.evaluate(() => (localStorage.clear(), sessionStorage.clear()))
 await page.goto(url + '#connect')
 await page.click('button.linkish')
 await page.waitForSelector('[aria-label="Manifest"]')
@@ -202,7 +202,8 @@ await audio.locator('.audio-play').click()
 await page.waitForFunction(() => document.querySelector('body > audio')?.src.startsWith('blob:'))
 await page.click('.audio-speed >> text=1.5×')
 if ((await page.evaluate(() => document.querySelector('body > audio').playbackRate)) !== 1.5) fail('speed not set')
-if ((await page.evaluate(() => localStorage.getItem('slack.speed'))) !== '1.5') fail('speed not kept')
+await page.waitForTimeout(400)
+if ((await page.evaluate(() => JSON.parse(sessionStorage.getItem('orca.panel.kept'))?.['slack.speed'])) !== 1.5) fail('speed not kept')
 await audio.locator('text=Show full transcript').click()
 await page.waitForSelector('.transcript i >> text=after lunch')
 await snap('4c-audio')
@@ -816,6 +817,111 @@ const asks1 = await page.evaluate(() => window.__imageAsks || 0)
 await page.waitForTimeout(1500)
 const asks2 = await page.evaluate(() => window.__imageAsks || 0)
 if (asks2 !== asks1 || asks1 > 200) fail(`picture asks keep going: ${asks1} then ${asks2}`)
+
+// Orca closes the panel for another one and opens it again later: the same chat, with what was typed.
+await page.evaluate(() => window.orca.__emit('notify.open', { target: { teamId: 'T1', channel: 'C1', ts: null, threadTs: null } }))
+await page.waitForSelector('.head >> text=general')
+await page.click(compose)
+await page.keyboard.type('Half a thought about the release')
+await page.reload()
+// The title waits for the channel list; the chat and its box come first.
+await page.waitForSelector('.head >> text=general', { timeout: 3000 }).catch(() => fail('the open chat did not come back'))
+if ((await composeText()) !== 'Half a thought about the release') fail('chat draft not kept: ' + JSON.stringify(await composeText()))
+// A thread comes back as the thread, its draft too, and Back still goes where it came from.
+await back()
+await page.click('.activity >> text=Thread in #web-dev')
+await page.waitForSelector('.head >> text=Thread')
+await page.click(compose)
+await page.keyboard.type('Reply in progress')
+await page.waitForTimeout(400)
+await page.reload()
+await page.waitForSelector('.head >> text=Thread')
+if ((await composeText()) !== 'Reply in progress') fail('thread draft not kept: ' + JSON.stringify(await composeText()))
+await back()
+await page.waitForSelector('.fold-inline:has-text("New")')
+if (await page.isVisible(compose)) fail('Back from a kept home thread opened its channel')
+// A sent message leaves no draft behind.
+await page.evaluate(() => window.orca.__emit('notify.open', { target: { teamId: 'T1', channel: 'C1', ts: null, threadTs: null } }))
+await page.waitForSelector('.head >> text=general')
+await page.click(compose)
+await page.keyboard.press('Enter')
+await page.waitForFunction(() => !document.querySelector('[aria-label="Message"]')?.textContent)
+await page.waitForTimeout(400)
+const keptDrafts = await page.evaluate(() => JSON.parse(sessionStorage.getItem('orca.panel.kept'))?.['slack.drafts'] ?? [])
+if (keptDrafts.some(([k]) => k === 'T1:C1') || !keptDrafts.some(([k, d]) => k.startsWith('T1:C2:') && d.text === 'Reply in progress')) fail('drafts after a send: ' + JSON.stringify(keptDrafts))
+// A notification left while the panel was closed opens its chat, even when the kept chat has a
+// draft: that draft was not typed in this panel, and it stays kept.
+await page.evaluate(() => window.orca.__emit('notify.open', { target: { teamId: 'T1', channel: 'C1', ts: null, threadTs: null } }))
+await page.waitForSelector('.head >> text=general')
+await page.click(compose)
+await page.keyboard.type('Draft left behind')
+await page.waitForTimeout(400)
+await page.evaluate(() => sessionStorage.setItem('mock.pending', JSON.stringify({ teamId: 'T1', channel: 'D2', ts: null, threadTs: null })))
+await page.reload()
+await page.waitForSelector('.head .title >> text=Sofia', { timeout: 3000 }).catch(() => fail('a notification did not open over a kept draft'))
+const leftDrafts = await page.evaluate(() => JSON.parse(sessionStorage.getItem('orca.panel.kept'))?.['slack.drafts'] ?? [])
+if (!leftDrafts.some(([k, d]) => k === 'T1:C1' && d.text === 'Draft left behind')) fail('the kept draft went: ' + JSON.stringify(leftDrafts))
+await page.evaluate(() => window.orca.__emit('notify.open', { target: { teamId: 'T1', channel: 'C1', ts: null, threadTs: null } }))
+await page.waitForSelector('.head >> text=general')
+if ((await composeText()) !== 'Draft left behind') fail('kept draft not back: ' + JSON.stringify(await composeText()))
+// Typed here, it holds the panel again.
+await page.click(compose)
+await page.keyboard.type(' now')
+await page.evaluate(() => window.orca.__emit('notify.open', { target: { teamId: 'T1', channel: 'D2', ts: null, threadTs: null } }))
+await page.waitForTimeout(600)
+if (!(await page.isVisible('.head >> text=general'))) fail('notify.open took the panel away from a draft typed here')
+
+// The kept chat is gone (deleted, or left): the home, with no error.
+await page.evaluate(() => {
+  const k = JSON.parse(sessionStorage.getItem('orca.panel.kept'))
+  k['slack.nav'] = { screen: 'thread', team: 'T1', channel: 'C404', thread: '1700000000.000100' }
+  sessionStorage.setItem('orca.panel.kept', JSON.stringify(k))
+})
+await page.reload()
+await page.waitForSelector('.fold-inline:has-text("New")')
+await page.waitForTimeout(300)
+if (await page.isVisible('.banner.error')) fail('a gone chat shows an error: ' + (await page.locator('.banner.error').textContent()))
+if ((await page.evaluate(() => JSON.parse(sessionStorage.getItem('orca.panel.kept'))?.['slack.nav']?.screen)) !== 'home') fail('a gone chat stays kept')
+
+// The kept state fails to load once: the panel starts without it, a draft typed then does not wipe
+// the kept ones, and they come back once the storage answers.
+const keptNow = () => page.evaluate(() => JSON.parse(sessionStorage.getItem('orca.panel.kept')) ?? {})
+await page.evaluate(() => sessionStorage.setItem('mock.keptFails', '1'))
+await page.reload()
+await page.waitForSelector('.fold-inline:has-text("New")')
+await page.evaluate(() => window.orca.__emit('notify.open', { target: { teamId: 'T1', channel: 'D2', ts: null, threadTs: null } }))
+await page.waitForSelector('.head .title >> text=Sofia')
+await page.click(compose)
+await page.keyboard.type('Typed while the storage failed')
+await page.waitForTimeout(500)
+if (!(await keptNow())['slack.drafts']?.some(([k]) => k === 'T1:C1')) fail('a failed load let a draft wipe the kept ones')
+await page.waitForTimeout(2500)
+const late = await keptNow()
+if (!late['slack.drafts']?.some(([k, d]) => k === 'T1:C1' && d.text === 'Draft left behind now')) fail('kept drafts lost after a late load: ' + JSON.stringify(late['slack.drafts']))
+if (!late['slack.drafts']?.some(([k, d]) => k === 'T1:D2' && d.text === 'Typed while the storage failed')) fail('draft typed while the storage failed not kept: ' + JSON.stringify(late['slack.drafts']))
+if (late['slack.nav']?.channel !== 'D2') fail('the screen changed meanwhile not kept: ' + JSON.stringify(late['slack.nav']))
+await page.evaluate(() => window.orca.__emit('notify.open', { target: { teamId: 'T1', channel: 'C1', ts: null, threadTs: null } }))
+await page.waitForTimeout(600)
+if (!(await page.isVisible('.head .title >> text=Sofia'))) fail('notify.open took the panel away from a draft typed while the storage failed')
+await back()
+await page.evaluate(() => window.orca.__emit('notify.open', { target: { teamId: 'T1', channel: 'C1', ts: null, threadTs: null } }))
+await page.waitForSelector('.head >> text=general')
+if ((await composeText()) !== 'Draft left behind now') fail('kept draft not shown after a late load: ' + JSON.stringify(await composeText()))
+
+// The kept state answers late (after the 3 s wait): a draft typed right after it comes in does not
+// replace the kept drafts.
+await page.evaluate(() => sessionStorage.setItem('mock.keptSlow', '3500'))
+await page.reload()
+await page.waitForSelector('.fold-inline:has-text("New")', { timeout: 6000 })
+await page.evaluate(() => window.orca.__emit('notify.open', { target: { teamId: 'T1', channel: 'D2', ts: null, threadTs: null } }))
+await page.waitForSelector('.head .title >> text=Sofia')
+await page.click(compose)
+await page.waitForFunction(() => window.__keptAnswered === true, null, { timeout: 3000 })
+await page.keyboard.type('Typed right after the slow answer')
+await page.waitForTimeout(500)
+const slow = await keptNow()
+if (!slow['slack.drafts']?.some(([k, d]) => k === 'T1:C1' && d.text === 'Draft left behind now')) fail('a draft typed after a slow load wiped the kept ones: ' + JSON.stringify(slow['slack.drafts']))
+if (!slow['slack.drafts']?.some(([k, d]) => k === 'T1:D2' && d.text.includes('Typed right after the slow answer'))) fail('draft typed after a slow load not kept: ' + JSON.stringify(slow['slack.drafts']))
 
 console.log('sent:', JSON.stringify(await get('__sent')))
 console.log('errors', JSON.stringify(errors))

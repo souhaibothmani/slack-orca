@@ -35,6 +35,12 @@ let workspaces = location.hash === '#connect' ? [] : [
   { teamId: 'T1', name: 'Acme Studio', url: 'https://acme.slack.com/', userId: 'U1', userName: 'sam', storedIn: 'keychain' },
   { teamId: 'T2', name: 'Side Project', url: 'https://side.slack.com/', userId: 'U9', userName: 'sam', storedIn: 'keychain' }
 ]
+/** A conversation no workspace lists (deleted, or left): Slack answers channel_not_found. */
+const gone = (channel) => {
+  if (!Object.values(teams).some((t) => t.convs.some((c) => c.id === channel))) {
+    throw Object.assign(new Error('Slack answered conversations.history: channel_not_found'), { code: 'action_failed' })
+  }
+}
 const m = (t, user, text, x = {}) => ({ ts: t, user, botName: null, text, threadTs: null, replyCount: 0, subtype: null, edited: false, files: [], reactions: [], ...x })
 const history = {
   C2: [
@@ -107,6 +113,7 @@ const answers = {
   'ws.disconnect': ({ teamId }) => ((workspaces = workspaces.filter((w) => w.teamId !== teamId)), { workspaces }),
   'team.load': ({ teamId }) => teams[teamId],
   'history.load': ({ channel, before, cached, readMark }) => {
+    gone(channel)
     if (cached) return (window.__seenCache ||= new Set()).has(channel) ? { messages: (history[channel] ?? []).slice(), hasMore: false, users: [] } : null
     if (!before) window.__seenCache = (window.__seenCache || new Set()).add(channel)
     // web-dev was read up to Sofia's question: the plan is yours, so the line goes before Pat's thanks.
@@ -121,7 +128,8 @@ const answers = {
     )
   }),
   // As the worker: a thread read before is kept in memory, answered with `cached` without Slack.
-  'thread.load': ({ ts: t, cached, poll }) => {
+  'thread.load': ({ channel, ts: t, cached, poll }) => {
+    gone(channel)
     const kept = (window.__keptThreads ||= new Set())
     if (cached) return kept.has(t) ? { messages: (threads[t] ?? []).slice(), hasMore: false, users: [] } : null
     kept.add(t)
@@ -207,10 +215,12 @@ const answers = {
     if (p.muted) a.convs = a.convs.filter((x) => x.channel !== p.channel || x.mention)
     return { muted: a.muted }
   },
-  // What a notification left for a returning panel (dev/check.mjs sets window.__pending), once.
+  // What a notification left for a returning panel (dev/check.mjs sets window.__pending, or
+  // sessionStorage 'mock.pending' to last a reload), once.
   'notify.pending': () => {
-    const target = window.__pending ?? null
+    const target = window.__pending ?? JSON.parse(sessionStorage.getItem('mock.pending') ?? 'null')
     window.__pending = null
+    sessionStorage.removeItem('mock.pending')
     return { target }
   },
   'conv.focus': (p) => ((window.__focus = (window.__focus || []).concat([p.channel])), { ok: true }),
@@ -267,7 +277,22 @@ window.orca = {
   __emit: (e, payload) => (handlers[e] || []).forEach((fn) => fn(payload)),
   // The plugin's storage, kept for the tab like Orca keeps it across panel reloads.
   storage: {
-    get: async (k) => JSON.parse(sessionStorage.getItem('orca.' + k) ?? 'null'),
+    // sessionStorage 'mock.keptFails' = how many reads of the panel's kept state fail first;
+    // 'mock.keptSlow' = ms the next read of it takes (once). window.__keptAnswered: it answered.
+    get: async (k) => {
+      const slow = Number(sessionStorage.getItem('mock.keptSlow') || 0)
+      if (k === 'panel.kept' && slow > 0) {
+        sessionStorage.removeItem('mock.keptSlow')
+        await new Promise((resolve) => setTimeout(resolve, slow))
+        window.__keptAnswered = true
+      }
+      const fails = Number(sessionStorage.getItem('mock.keptFails') || 0)
+      if (k === 'panel.kept' && fails > 0) {
+        sessionStorage.setItem('mock.keptFails', String(fails - 1))
+        throw new Error('storage not ready')
+      }
+      return JSON.parse(sessionStorage.getItem('orca.' + k) ?? 'null')
+    },
     set: async (k, v) => sessionStorage.setItem('orca.' + k, JSON.stringify(v))
   },
   shell: { openExternal: async (url) => ((window.__opened = (window.__opened || []).concat([url])), { opened: true }) }
