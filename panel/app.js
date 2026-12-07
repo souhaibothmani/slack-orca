@@ -2188,6 +2188,8 @@ function appCard(card) {
 
 /** Shared cards opened whole ("Show more"), by message and place. */
 const openShares = new Set()
+/** A click on a shared card's words, waiting to see if it is a double click. */
+let shareClick = 0
 
 /** Where a shared message is, as Slack writes it under its author. */
 function shareWhere(share) {
@@ -2221,7 +2223,14 @@ function shareCard(m, share, i) {
       tabindex: '0',
       title: share.reply ? 'Open the thread' : 'Open the message',
       // Links and buttons inside the card do their own thing; selecting its words opens nothing.
-      onclick: (e) => !e.target.closest('a, button') && !String(document.getSelection() ?? '').trim() && go(),
+      // On the words a click waits a moment: a double click (a word selected) cancels it.
+      onclick: (e) => {
+        clearTimeout(shareClick)
+        if (e.target.closest('a, button') || e.detail > 1) return
+        const selected = () => String(document.getSelection() ?? '').trim()
+        if (!e.target.closest('.share-text')) return void (!selected() && go())
+        shareClick = setTimeout(() => !selected() && go(), 300)
+      },
       onkeydown: (e) => e.key === 'Enter' && e.target === e.currentTarget && go()
     },
     h(
