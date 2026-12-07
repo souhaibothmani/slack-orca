@@ -2186,6 +2186,69 @@ function appCard(card) {
   )
 }
 
+/** Shared cards opened whole ("Show more"), by message and place. */
+const openShares = new Set()
+
+/** Where a shared message is, as Slack writes it under its author. */
+function shareWhere(share) {
+  const conv = convOf(share.channel)
+  if (conv?.kind === 'dm' || conv?.kind === 'group' || share.channel.startsWith('D')) return [share.threadTs ? 'From a thread in a direct message' : 'From a direct message']
+  const name = conv ? convTitle(ctx(), conv) : share.channelName
+  const lead = share.threadTs ? 'From a thread in ' : 'Posted in '
+  if (!name) return [share.threadTs ? 'From a thread' : 'From a channel']
+  return [lead, h('span', { class: 'share-chan' }, icon(conv?.kind === 'private' || (!conv && share.channel.startsWith('G')) ? 'lock' : 'hash'), name)]
+}
+
+/**
+ * A Slack message shared or forwarded here, as Slack draws it: author, where it is, its words. A
+ * click opens it where it is (its thread for a reply); a chat this workspace cannot open goes to Slack.
+ */
+function shareCard(m, share, i) {
+  const key = `${m.ts}:${i}`
+  const whole = openShares.has(key)
+  const long = share.text.length > 360 || share.text.split('\n').length > 6
+  const go = () => {
+    if (!convOf(share.channel) && share.url) return open(share.url)
+    void jumpTo({ team: S.nav.team, channel: share.channel, ts: share.ts, threadTs: share.threadTs })
+  }
+  const name = share.author || (share.user ? userLabel(ctx(), share.user) : 'Message')
+  return h(
+    'div',
+    {
+      class: 'share',
+      role: 'link',
+      tabindex: '0',
+      title: share.threadTs ? 'Open the thread' : 'Open the message',
+      // Links and buttons inside the card do their own thing.
+      onclick: (e) => !e.target.closest('a, button') && go(),
+      onkeydown: (e) => e.key === 'Enter' && e.target === e.currentTarget && go()
+    },
+    h(
+      'div',
+      { class: 'share-head' },
+      avatar(share.user ?? share.author, name, true),
+      h('span', { class: 'share-author' }, name),
+      h('span', { class: 'time' }, clock(share.ts))
+    ),
+    h('div', { class: 'share-where' }, shareWhere(share)),
+    share.text ? h('div', { class: `share-text${long && !whole ? ' clamped' : ''}` }, richText(share.text)) : null,
+    long
+      ? h(
+          'button',
+          {
+            class: 'share-more',
+            onclick: () => {
+              if (whole) openShares.delete(key)
+              else openShares.add(key)
+              render()
+            }
+          },
+          whole ? 'Show less' : 'Show more'
+        )
+      : null
+  )
+}
+
 /**
  * A GIF or picture put in the message: fetched by the worker (public, no token). Giphy's smaller
  * copy (200 px high) is asked first: the full GIF is often over the size a panel answer may carry.
@@ -2396,6 +2459,7 @@ function message(m, prev, { inThread = false } = {}) {
             m.edited ? h('span', { class: 'edited' }, ' (edited)') : null,
             m.truncated ? h('span', { class: 'edited' }, ' (shortened here: open in Slack for all of it)') : null
           ),
+      m.shares?.length ? h('div', { class: 'cards' }, m.shares.map((x, i) => shareCard(m, x, i))) : null,
       m.cards?.length ? h('div', { class: 'cards' }, m.cards.map(appCard)) : null,
       m.images?.length ? h('div', { class: 'gifs' }, m.images.map((img, i) => inlineImage(img, `img-${m.ts}-${i}`))) : null,
       files(m),

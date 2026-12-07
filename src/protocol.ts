@@ -195,6 +195,23 @@ export type SlackCard = {
   footer: string
 }
 
+/** A Slack message shared or forwarded into this one, drawn as Slack does: a card that opens it. */
+export type SlackShare = {
+  /** Who wrote it: a person's id, else null (a bot or an app). */
+  user: string | null
+  author: string
+  /** Where it is: its chat's id and name ('' when Slack gives none). */
+  channel: string
+  channelName: string
+  /** Its time; its thread's first message for a reply, else null. */
+  ts: string
+  threadTs: string | null
+  /** Slack text (mrkdwn). */
+  text: string
+  /** Its address in Slack, for a chat this workspace cannot open. */
+  url: string | null
+}
+
 /** A picture put straight in a message (a GIF from the picker, a bot's image): public, no token. */
 export type SlackImage = { url: string; alt: string; width: number; height: number }
 
@@ -270,9 +287,11 @@ export type SlackMessage = {
   root?: { user: string | null; text: string } | null
   /** Bot and app attachments as cards (at most 6). */
   cards?: SlackCard[]
+  /** Slack messages shared or forwarded here (at most 4). */
+  shares?: SlackShare[]
   /** GIFs and images put in the message (at most 4). */
   images?: SlackImage[]
-  /** With cards or images: the text drawn above them (`text` also holds the cards' words). */
+  /** With cards, shares or images: the text drawn above them (`text` also holds the cards' words). */
   ownText?: string
 }
 

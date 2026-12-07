@@ -2530,6 +2530,67 @@ img.ws-logo {
   text-decoration: underline;
 }
 
+/* A Slack message shared or forwarded here: a framed card that opens it. */
+.share {
+  max-width: 560px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font-size: 14px;
+  cursor: pointer;
+}
+
+.share:hover,
+.share:focus-visible {
+  border-color: color-mix(in srgb, var(--muted) 70%, transparent);
+  background: color-mix(in srgb, var(--fg) 4%, transparent);
+  outline: none;
+}
+
+.share-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.share-author {
+  font-weight: 700;
+}
+
+.share-where {
+  margin: 2px 0 6px;
+  color: var(--muted);
+  font-size: 12.5px;
+}
+
+.share-chan {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.share-chan svg {
+  width: 11px;
+  height: 11px;
+}
+
+.share-text.clamped {
+  display: -webkit-box;
+  -webkit-line-clamp: 6;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.share-more {
+  margin-top: 4px;
+  color: var(--mention-fg);
+  font-size: 13px;
+}
+
+.share-more:hover {
+  text-decoration: underline;
+}
+
 /* ---------- app attachments (Linear, GitHub…) and pictures in messages ---------- */
 
 .cards {

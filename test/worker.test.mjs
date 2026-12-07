@@ -1116,9 +1116,15 @@ test('audio clips: download address, transcript preview; previews as cards; vtt 
   assert.equal(evil.audio, false, 'never a download from another host')
   assert.deepEqual(m.previews, [{ url: 'https://www.youtube.com/watch?v=abc', title: 'You Can See Everything', text: '', service: 'YouTube', thumb: 'https://i.ytimg.com/vi/abc/hqdefault.jpg', video: true }])
   assert.ok(m.text.includes('a bot card') && !m.text.includes('You Can See Everything'), 'an unfurl is a card, a bot attachment stays text')
-  // A shared or forwarded Slack message stays text, whole.
+  // A shared message with no chat to open stays text, whole.
   const shared = toMessage({ ts: '2.000001', user: 'U2', text: '', attachments: [{ from_url: 'https://acme.slack.com/archives/C1/p1', is_msg_unfurl: true, text: 'the forwarded words' }] }, 'U1')
   assert.deepEqual([shared.previews, shared.text], [[], 'the forwarded words'])
+  // A shared reply from a thread: a card that knows its chat and thread, from the fields or the address.
+  const fwd = toMessage({ ts: '2.000003', user: 'U2', text: 'look', attachments: [{ is_share: true, is_msg_unfurl: true, author_id: 'U3', author_name: 'Robin Vale', channel_id: 'C07OPS', channel_name: 'ops', ts: '1733000000.000200', from_url: 'https://acme.slack.com/archives/C07OPS/p1733000000000200?thread_ts=1733000000.000100&cid=C07OPS', text: 'the words' }] }, 'U1')
+  assert.deepEqual(fwd.shares, [{ user: 'U3', author: 'Robin Vale', channel: 'C07OPS', channelName: 'ops', ts: '1733000000.000200', threadTs: '1733000000.000100', text: 'the words', url: 'https://acme.slack.com/archives/C07OPS/p1733000000000200?thread_ts=1733000000.000100&cid=C07OPS' }])
+  assert.deepEqual([fwd.ownText, fwd.text], ['look', 'look\nthe words'], 'the card is drawn once; copy and search keep its words')
+  const byUrl = toMessage({ ts: '2.000004', user: 'U2', text: '', attachments: [{ is_share: true, from_url: 'https://acme.slack.com/archives/C07OPS/p1733000000000100', text: 'root' }] }, 'U1')
+  assert.deepEqual([byUrl.shares[0].channel, byUrl.shares[0].ts, byUrl.shares[0].threadTs, byUrl.ownText], ['C07OPS', '1733000000.000100', null, ''])
   // A thread reply also sent to the channel keeps the start of its thread; other messages carry no root.
   const bc = toMessage({ ts: '3.000001', user: 'U2', text: 'done', subtype: 'thread_broadcast', thread_ts: '1.000001', root: { user: 'U3', text: 'x'.repeat(900) } }, 'U1')
   assert.deepEqual([bc.threadTs, bc.root.user, bc.root.text.length], ['1.000001', 'U3', 500])

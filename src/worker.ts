@@ -1,7 +1,7 @@
 // The plugin's own worker: the only part that talks to Slack (panel frames have no network).
 // Orca starts it on the panel's first plugin.request and transpiles this file when it loads.
 import type { OrcaWorkerApi } from 'orca/worker'
-import type { Activity, ActivityItem, Conv, HistoryPage, NotifyTarget, SearchHit, SlackCard, SlackFile, SlackImage, SlackMessage, SlackPreview, SlackUser, TeamData, ThreadItem, Totals, Workspace } from './protocol'
+import type { Activity, ActivityItem, Conv, HistoryPage, NotifyTarget, SearchHit, SlackCard, SlackFile, SlackImage, SlackMessage, SlackPreview, SlackShare, SlackUser, TeamData, ThreadItem, Totals, Workspace } from './protocol'
 import { createNotifier, openInOrca } from './notify.ts'
 import { clearCopies, copyToClipboard } from './clip.ts'
 import type { ClipFile } from './clip.ts'
@@ -254,9 +254,37 @@ export function toCard(a: Raw, images: SlackImage[]): SlackCard | null {
   return card.text || !empty ? card : null
 }
 
+const TS = /^\d{1,12}\.\d{1,8}$/
+const ID = /^[CDG][A-Z0-9]{2,30}$/
+
+/**
+ * A shared or forwarded Slack message as a card: who, where, the words and where it leads. Its
+ * address gives the chat and thread when Slack leaves the fields out; null with no chat to open.
+ */
+export function toShare(a: Raw): SlackShare | null {
+  const url = [a.from_url, a.original_url, a.author_link].find((u) => typeof u === 'string' && /^https:\/\/[^/]+\.slack\.com\/archives\//i.test(u)) as string | undefined
+  const m = url ? /\/archives\/([A-Z0-9]+)(?:\/p(\d{10})(\d{6}))?(?:\?(.*))?/.exec(url) : null
+  const q = new URLSearchParams(m?.[4] ?? '')
+  const channel = [a.channel_id, m?.[1], q.get('cid')].find((c) => typeof c === 'string' && ID.test(c)) as string | undefined
+  const ts = [a.ts, m?.[2] ? `${m[2]}.${m[3]}` : ''].map(String).find((t) => TS.test(t))
+  if (!channel || !ts) return null
+  const thread = [a.thread_ts, q.get('thread_ts')].map((t) => String(t ?? '')).find((t) => TS.test(t)) ?? null
+  const user = typeof a.author_id === 'string' && /^[UW][A-Z0-9]+$/.test(a.author_id) ? a.author_id : null
+  return {
+    user,
+    author: str(a.author_name || a.author_subname, 200),
+    channel,
+    channelName: str(a.channel_name, 200),
+    ts,
+    threadTs: thread && thread !== ts ? thread : null,
+    text: str(a.text || a.fallback, 4000),
+    url: url ?? null
+  }
+}
+
 export function toMessage(raw: Raw, selfId: string): SlackMessage {
   const attachments = arr(raw.attachments)
-  // A link's card; a shared or forwarded Slack message stays text, whole, as before.
+  // A link's card; a shared or forwarded Slack message is a share card (see toShare).
   const isCard = (a: Raw) => Boolean(a.from_url || a.original_url) && !a.is_msg_unfurl && !a.is_share
   const isShared = (a: Raw) => Boolean(a.is_msg_unfurl || a.is_share)
   const previews = attachments.map((a) => (isCard(a) ? toPreview(a) : null)).filter((p): p is SlackPreview => p !== null)
@@ -267,7 +295,6 @@ export function toMessage(raw: Raw, selfId: string): SlackMessage {
       .map((a) => [a.pretext, a.title, a.text || a.fallback].filter(Boolean).join('\n'))
       .filter((t) => t && t !== raw.text)
   const extra = extraOf(attachments.filter((a) => !isCard(a)))
-  const sharedExtra = extraOf(attachments.filter((a) => !isCard(a) && isShared(a)))
   // Pictures in the message's own blocks (a GIF from Slack's picker), then the apps' attachments.
   const images: SlackImage[] = []
   for (const b of arr(raw.blocks).slice(0, 30)) {
@@ -275,6 +302,10 @@ export function toMessage(raw: Raw, selfId: string): SlackMessage {
     if (img) images.push(img)
   }
   const appAttachments = attachments.filter((a) => !isCard(a) && !isShared(a))
+  // Shared messages with a chat to open become cards; the rest stay text, as before.
+  const sharedList = attachments.filter((a) => !isCard(a) && isShared(a))
+  const shares = sharedList.slice(0, 4).map(toShare)
+  const sharedText = extraOf(sharedList.filter((_, i) => i >= 4 || !shares[i]))
   const cards = appAttachments
     .slice(0, 6)
     .map((a) => toCard(a, images))
@@ -283,7 +314,7 @@ export function toMessage(raw: Raw, selfId: string): SlackMessage {
     .filter((c) => !(c.text === raw.text && !c.title && !c.fields.length && !c.pretext))
   const text = [raw.text ?? '', ...extra].filter(Boolean).join('\n')
   // Past 6 cards, the rest stay as text, as before.
-  const ownText = [raw.text ?? '', ...sharedExtra, ...extraOf(appAttachments.slice(6))].filter(Boolean).join('\n')
+  const ownText = [raw.text ?? '', ...sharedText, ...extraOf(appAttachments.slice(6))].filter(Boolean).join('\n')
   const user = raw.user ? String(raw.user) : null
   return {
     ts: String(raw.ts),
@@ -314,7 +345,8 @@ export function toMessage(raw: Raw, selfId: string): SlackMessage {
     previews: previews.slice(0, 4),
     ...(cards.length ? { cards } : {}),
     ...(images.length ? { images: images.slice(0, 4) } : {}),
-    ...(cards.length || images.length ? { ownText } : {}),
+    ...(shares.some(Boolean) ? { shares: shares.filter((x): x is SlackShare => x !== null) } : {}),
+    ...(cards.length || images.length || shares.some(Boolean) ? { ownText } : {}),
     reactions: ((raw.reactions as Raw[]) ?? []).map((r) => ({
       name: String(r.name),
       count: Number(r.count ?? 0),

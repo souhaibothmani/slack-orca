@@ -814,6 +814,18 @@ await page.waitForSelector('.lightbox img.lightbox-img')
 await page.keyboard.press('Escape')
 await page.waitForSelector('.lightbox', { state: 'detached' })
 
+// A shared message is a card: who, where, the words cut at 6 lines; a click opens its thread.
+const share = page.locator('.share').first()
+if (!(await share.locator('.share-where').innerText()).includes('From a thread in')) fail('share card: where')
+await share.scrollIntoViewIfNeeded()
+await snap('14a-share-clamped')
+await share.locator('.share-more').click()
+if (await page.isVisible('.share-text.clamped')) fail('share card: Show more')
+await snap('14b-share-card')
+await share.locator('.share-author').click()
+await page.waitForSelector('.head >> text=Thread')
+await page.waitForSelector('.msg.found >> text=Fine for me')
+
 // 70 GIFs on one screen (more than the 60-picture cache): the asks stop, they never loop.
 await page.evaluate(() => window.orca.__emit('notify.open', { target: { teamId: 'T1', channel: 'G1', ts: null, threadTs: null } }))
 await page.waitForSelector('.gif >> text=gif 69', { state: 'attached' }).catch(() => page.waitForSelector('.msg >> text=gif 69'))
