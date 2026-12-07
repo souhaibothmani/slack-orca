@@ -206,6 +206,8 @@ export type SlackShare = {
   /** Its time; its thread's first message for a reply, else null. */
   ts: string
   threadTs: string | null
+  /** A thread reply, even when Slack leaves out its thread (then it opens in Slack). */
+  reply: boolean
   /** Slack text (mrkdwn). */
   text: string
   /** Its address in Slack, for a chat this workspace cannot open. */

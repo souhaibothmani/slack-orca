@@ -277,7 +277,9 @@ export function toShare(a: Raw): SlackShare | null {
     channelName: str(a.channel_name, 200),
     ts,
     threadTs: thread && thread !== ts ? thread : null,
-    text: str(a.text || a.fallback, 4000),
+    reply: Boolean(a.is_reply_unfurl) || Boolean(thread && thread !== ts),
+    // Not the fallback: it repeats the date and the author ("[date] Name: words").
+    text: str(a.text, 4000),
     url: url ?? null
   }
 }
@@ -691,14 +693,15 @@ export function fitPage(messages: SlackMessage[], keepFirst = false): SlackMessa
   if (size <= PAGE_MAX_BYTES) return messages
   const out = messages.map((m) => ({ ...m }))
   while (size > PAGE_MAX_BYTES) {
-    const weight = (m: SlackMessage) => m.text.length + (m.ownText?.length ?? 0) + JSON.stringify(m.cards ?? []).length
+    const weight = (m: SlackMessage) => m.text.length + (m.ownText?.length ?? 0) + JSON.stringify(m.cards ?? []).length + JSON.stringify(m.shares ?? []).length
     const longest = out.reduce((a, b) => (weight(b) > weight(a) ? b : a))
     if (weight(longest) <= SHORT_TEXT) break
     const before = utf8.encode(JSON.stringify(longest)).length
     longest.text = longest.text.length > SHORT_TEXT ? longest.text.slice(0, SHORT_TEXT) + '…' : longest.text
-    // What the panel draws is cut too: the cards give way to the (cut) text.
-    if (longest.ownText !== undefined) longest.ownText = longest.cards?.length ? longest.text : longest.ownText.slice(0, SHORT_TEXT)
+    // What the panel draws is cut too: the cards and shared messages give way to the (cut) text.
+    if (longest.ownText !== undefined) longest.ownText = longest.cards?.length || longest.shares?.length ? longest.text : longest.ownText.slice(0, SHORT_TEXT)
     delete longest.cards
+    delete longest.shares
     longest.truncated = true
     const saved = before - utf8.encode(JSON.stringify(longest)).length
     size -= saved

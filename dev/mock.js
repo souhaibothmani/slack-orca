@@ -84,7 +84,7 @@ history.C1 = [
   m(ts(52), 'U4', '', {
     text: 'Found it: the totals match to the cent.',
     ownText: '',
-    shares: [{ user: 'U2', author: '', channel: 'C2', channelName: 'web-dev', ts: ts(35), threadTs: ts(40), url: null, text: 'Found it: the totals match to the cent.\n\nBooking for Robin Vale, 6 nights:\n• Nights 440.00 + cleaning 40.00 = 480.00\n• 480.00 × 21% = 100.80, the tax held back\n• The host fee is not taken off first\n• The city tax stays out\n\nSo the base is the guest total less the city tax.' }]
+    shares: [{ user: 'U2', author: '', channel: 'C2', channelName: 'web-dev', ts: ts(35), threadTs: ts(40), reply: true, url: null, text: 'Found it: the totals match to the cent.\n\nBooking for Robin Vale, 6 nights:\n• Nights 440.00 + cleaning 40.00 = 480.00\n• 480.00 × 21% = 100.80, the tax held back\n• The host fee is not taken off first\n• The city tax stays out\n\nSo the base is the guest total less the city tax.' }]
   }),
   m(ts(50), 'U2', 'Lunch at 1?', { ownText: 'Lunch at 1?', images: [{ url: 'https://media1.giphy.com/media/abc/giphy.gif', alt: 'hungry', width: 480, height: 270 }] })
 ]

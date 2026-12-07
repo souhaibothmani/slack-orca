@@ -2192,10 +2192,10 @@ const openShares = new Set()
 /** Where a shared message is, as Slack writes it under its author. */
 function shareWhere(share) {
   const conv = convOf(share.channel)
-  if (conv?.kind === 'dm' || conv?.kind === 'group' || share.channel.startsWith('D')) return [share.threadTs ? 'From a thread in a direct message' : 'From a direct message']
+  if (conv?.kind === 'dm' || conv?.kind === 'group' || share.channel.startsWith('D')) return [share.reply ? 'From a thread in a direct message' : 'From a direct message']
   const name = conv ? convTitle(ctx(), conv) : share.channelName
-  const lead = share.threadTs ? 'From a thread in ' : 'Posted in '
-  if (!name) return [share.threadTs ? 'From a thread' : 'From a channel']
+  const lead = share.reply ? 'From a thread in ' : 'Posted in '
+  if (!name) return [share.reply ? 'From a thread' : 'From a channel']
   return [lead, h('span', { class: 'share-chan' }, icon(conv?.kind === 'private' || (!conv && share.channel.startsWith('G')) ? 'lock' : 'hash'), name)]
 }
 
@@ -2208,7 +2208,8 @@ function shareCard(m, share, i) {
   const whole = openShares.has(key)
   const long = share.text.length > 360 || share.text.split('\n').length > 6
   const go = () => {
-    if (!convOf(share.channel) && share.url) return open(share.url)
+    // A chat not in this workspace, or a reply whose thread Slack left out: Slack opens it.
+    if (!convOf(share.channel) || (share.reply && !share.threadTs)) return open(share.url || archiveUrl(ws()?.url, share.channel, share.ts, share.threadTs))
     void jumpTo({ team: S.nav.team, channel: share.channel, ts: share.ts, threadTs: share.threadTs })
   }
   const name = share.author || (share.user ? userLabel(ctx(), share.user) : 'Message')
@@ -2218,9 +2219,9 @@ function shareCard(m, share, i) {
       class: 'share',
       role: 'link',
       tabindex: '0',
-      title: share.threadTs ? 'Open the thread' : 'Open the message',
-      // Links and buttons inside the card do their own thing.
-      onclick: (e) => !e.target.closest('a, button') && go(),
+      title: share.reply ? 'Open the thread' : 'Open the message',
+      // Links and buttons inside the card do their own thing; selecting its words opens nothing.
+      onclick: (e) => !e.target.closest('a, button') && !String(document.getSelection() ?? '').trim() && go(),
       onkeydown: (e) => e.key === 'Enter' && e.target === e.currentTarget && go()
     },
     h(
