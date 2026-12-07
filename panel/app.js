@@ -2229,7 +2229,11 @@ function shareCard(m, share, i) {
         if (e.target.closest('a, button') || e.detail > 1) return
         const selected = () => String(document.getSelection() ?? '').trim()
         if (!e.target.closest('.share-text')) return void (!selected() && go())
-        shareClick = setTimeout(() => !selected() && go(), 300)
+        // Not if the screen changed meanwhile (Back, another chat). render() redraws every node, so
+        // the screen is compared, not the card.
+        const here = () => `${S.nav.team}:${S.nav.screen}:${S.nav.channel}:${S.thread?.ts ?? ''}`
+        const at = here()
+        shareClick = setTimeout(() => here() === at && !selected() && go(), 300)
       },
       onkeydown: (e) => e.key === 'Enter' && e.target === e.currentTarget && go()
     },
