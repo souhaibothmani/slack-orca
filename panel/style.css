@@ -2740,7 +2740,7 @@ img.ws-logo {
 
 /* The alerter command in the set-up steps. */
 .how code {
-  font-family: var(--mono, ui-monospace, monospace);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 12px;
   user-select: all;
 }

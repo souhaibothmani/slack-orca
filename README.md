@@ -184,8 +184,9 @@ For each workspace:
 3. **Install to Workspace** and allow. Some workspaces need an admin to approve the app first.
 4. Copy **OAuth & Permissions → User OAuth Token** (`xoxp-…`) and paste it in the panel.
 
-To receive notifications on a Mac, install `alerter` once, then allow it when macOS asks (see
-**Notifications**):
+For notifications that open the chat on a click, on a Mac, install `alerter` once (version 26 or
+later: `brew upgrade alerter` if you have an old one), then allow it when macOS asks. Without it,
+Orca shows its own notification, with its logo (see **Notifications**):
 
 ```sh
 brew install vjeantet/tap/alerter

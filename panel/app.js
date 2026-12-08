@@ -2947,10 +2947,12 @@ function connectScreen() {
         step(4, 'Paste it above. Do the same for each workspace: ', h('b', {}, 'one app per workspace'), ', or Slack slows reading to one call a minute.'),
         step(
           5,
-          h('b', {}, 'To receive notifications'),
+          h('b', {}, 'For notifications that open the chat'),
           ' on a Mac, run once in a terminal: ',
           h('code', {}, 'brew install vjeantet/tap/alerter'),
-          '. Allow alerter when macOS asks. Without it, Orca shows its own notification, and a click does not open the chat.'
+          ' (',
+          h('code', {}, 'brew upgrade alerter'),
+          ' if you have an old one). Allow alerter when macOS asks. Without it, Orca shows its own notification, with its logo, and a click does not open the chat.'
         )
       )
     )
