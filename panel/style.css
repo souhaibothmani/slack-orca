@@ -2737,3 +2737,10 @@ img.ws-logo {
 .fold-inline.folded .caret {
   transform: none;
 }
+
+/* The alerter command in the set-up steps. */
+.how code {
+  font-family: var(--mono, ui-monospace, monospace);
+  font-size: 12px;
+  user-select: all;
+}

@@ -2944,7 +2944,14 @@ function connectScreen() {
           S.manifestOpen ? manifestBox() : null
         ),
         step(3, 'In ', h('b', {}, 'OAuth & Permissions'), ': ', h('b', {}, 'Install to Workspace'), ', allow, and copy the ', h('b', {}, 'User OAuth Token'), ' (xoxp-).'),
-        step(4, 'Paste it above. Do the same for each workspace: ', h('b', {}, 'one app per workspace'), ', or Slack slows reading to one call a minute.')
+        step(4, 'Paste it above. Do the same for each workspace: ', h('b', {}, 'one app per workspace'), ', or Slack slows reading to one call a minute.'),
+        step(
+          5,
+          h('b', {}, 'To receive notifications'),
+          ' on a Mac, run once in a terminal: ',
+          h('code', {}, 'brew install vjeantet/tap/alerter'),
+          '. Allow alerter when macOS asks. Without it, Orca shows its own notification, and a click does not open the chat.'
+        )
       )
     )
   )
