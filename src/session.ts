@@ -86,17 +86,22 @@ export async function sessionCall(api: string, session: Session, method: string,
   const { url, init } = sessionRequest(api, session, method, params)
   let response: Response
   try {
-    response = await fetch(url, { ...init, signal: signal ?? AbortSignal.timeout(20_000) })
+    // A caller's signal (a cancelled login) and the time limit both stop it.
+    const limit = AbortSignal.timeout(20_000)
+    response = await fetch(url, { ...init, signal: signal ? AbortSignal.any([signal, limit]) : limit })
   } catch (error) {
     throw coded('unavailable', `Cannot reach Slack: ${(error as Error).message}`)
   }
   if (response.status >= 300 && response.status < 400) throw coded('action_failed', `Slack answered ${method} with a redirect.`, 'session_gone')
   if (response.status === 429) throw coded('rate_limited', `Slack asks to slow down (${method}).`, 'ratelimited')
+  // A server error, or an answer cut short: Slack may have done it, so this is not a refusal.
+  if (response.status >= 500) throw coded('unavailable', `Slack answered ${response.status} to ${method}`)
   let json: Record<string, any>
   try {
     json = (await response.json()) as Record<string, any>
   } catch {
-    throw coded('action_failed', `Slack answered ${response.status} to ${method} with no JSON.`, `http_${response.status}`)
+    if (response.status >= 400) throw coded('action_failed', `Slack answered ${response.status} to ${method} with no JSON.`, `http_${response.status}`)
+    throw coded('unavailable', `Slack's answer to ${method} could not be read`)
   }
   if (json && json.ok === true) return json
   const error = String(json?.error ?? `http_${response.status}`)
@@ -110,7 +115,7 @@ function tokenElement(inner: string): Record<string, string> | null {
   if (/^#[CGD][A-Z0-9]+$/.test(head)) return { type: 'channel', channel_id: head.slice(1) }
   if (/^!subteam\^S[A-Z0-9]+$/.test(head)) return { type: 'usergroup', usergroup_id: head.slice(9) }
   if (/^!(here|channel|everyone)$/.test(head)) return { type: 'broadcast', range: head.slice(1) }
-  if (/^https?:\/\/[^\s]+$/.test(head)) return label ? { type: 'link', url: unescape(head), text: unescape(label) } : { type: 'link', url: unescape(head) }
+  if (/^(https?:\/\/|mailto:)[^\s]+$/.test(head)) return label ? { type: 'link', url: unescape(head), text: unescape(label) } : { type: 'link', url: unescape(head) }
   return null
 }
 
@@ -469,11 +474,11 @@ export async function browserLogin(o: LoginOptions): Promise<Session> {
     }
     if (child && !child.gone()) {
       const wait = (ms: number) => Promise.race([child!.exited, new Promise((r) => setTimeout(r, ms))])
-      await wait(1500)
+      await wait(1000)
       if (!child.gone()) child.kill('SIGTERM')
-      await wait(3000)
-      if (!child.gone()) child.kill('SIGKILL')
       await wait(2000)
+      if (!child.gone()) child.kill('SIGKILL')
+      await wait(1000)
     }
     // The browser may still be writing as it quits: try again shortly.
     for (let i = 0; i < 3; i++) {
@@ -485,4 +490,24 @@ export async function browserLogin(o: LoginOptions): Promise<Session> {
       }
     }
   }
+}
+
+/**
+ * Login profiles an earlier worker could not delete (Orca stopped it mid-cleanup): gone at the next
+ * start. Only folders older than the longest login, so a login under way is never touched.
+ */
+export async function clearOldProfiles(tmp?: string, now = Date.now(), olderThanMs = 10 * 60_000): Promise<number> {
+  const { readdir, stat, rm } = await import('node:fs/promises')
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+  const root = tmp ?? tmpdir()
+  let cleared = 0
+  for (const name of await readdir(root).catch(() => [] as string[])) {
+    if (!/^slack-orca-login-[A-Za-z0-9]+$/.test(name)) continue
+    const dir = join(root, name)
+    const info = await stat(dir).catch(() => null)
+    if (!info || now - info.mtimeMs < olderThanMs) continue
+    await rm(dir, { recursive: true, force: true }).then(() => cleared++, () => undefined)
+  }
+  return cleared
 }

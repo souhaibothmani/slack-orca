@@ -8,7 +8,7 @@ import type { ClipFile } from './clip.ts'
 import { COPY_MAX_BYTES, COPY_MAX_MESSAGES, copyText, pickFiles, textFileName } from './copymsg.ts'
 import type { CopyPart, WantedFile } from './copymsg.ts'
 import type { Note, NotifierOptions } from './notify.ts'
-import { SESSION_GONE, browserLogin, findBrowser, pastedSession, sameAccount, sessionApi, sessionCall, shareParams } from './session.ts'
+import { SESSION_GONE, browserLogin, clearOldProfiles, findBrowser, pastedSession, sameAccount, sessionApi, sessionCall, shareParams } from './session.ts'
 import type { Browser, LoginOptions, Session } from './session.ts'
 
 const API = 'https://slack.com/api/'
@@ -819,7 +819,8 @@ export async function deactivate(): Promise<void> {
   stopNotifier = null
   // The login's browser is closed and its temporary profile deleted before the worker goes.
   for (const l of logins.values()) l.abort.abort()
-  await Promise.race([Promise.all([...logins.values()].map((l) => l.done)), new Promise((r) => setTimeout(r, 8000))])
+  // The login's cleanup takes at most about 7 s (src/session.ts browserLogin's finally).
+  await Promise.race([Promise.all([...logins.values()].map((l) => l.done)), new Promise((r) => setTimeout(r, 12_000))])
   // What waits to be written goes now: the next start reads it.
   await flushWrites()
 }
@@ -847,6 +848,8 @@ const COPY_FILES_MS = 70_000
 export default function activate(orca: OrcaWorkerApi): void {
   // Copied files of an earlier run are deleted once they are a day old.
   void copyDir().then((d) => clearCopies(d)).catch(() => undefined)
+  // A forwarding login's temporary profile left by an earlier worker is deleted.
+  void clearOldProfiles().catch(() => undefined)
   // A native notification (alerter, on a Mac) opens the chat on a click; else Orca's own is shown.
   const notifier = createNotifier(orca as unknown as Parameters<typeof createNotifier>[0], 'slack-orca', new URL('../assets/notify.png', import.meta.url), { app: 'Slack', ...testNotify })
   stopNotifier?.()
@@ -1491,14 +1494,17 @@ export default function activate(orca: OrcaWorkerApi): void {
   }
 
   /** auth.test with the session: true when it is this workspace's person, false when Slack does not take it (yet). */
-  async function checkSession(ws: Workspace, session: Session): Promise<boolean> {
+  async function checkSession(ws: Workspace, session: Session, signal?: AbortSignal, patient = false): Promise<boolean> {
     const api = sessionApi(ws.url)
     if (!api) throw fail('not_permitted', `${ws.name} has no slack.com address.`)
     let auth: Raw
     try {
-      auth = await sessionCall(api, session, 'auth.test', {})
+      auth = await sessionCall(api, session, 'auth.test', {}, signal)
     } catch (error) {
-      if (SESSION_GONE.has(String((error as Fail).slack))) return false
+      const e = error as Fail
+      if (SESSION_GONE.has(String(e.slack))) return false
+      // During a login a network hiccup or a rate limit only means "look again".
+      if (patient && !signal?.aborted && (e.code === 'unavailable' || e.code === 'rate_limited')) return false
       throw error
     }
     sameAccount(auth, { teamId: ws.teamId, userId: ws.userId, name: ws.name })
@@ -1506,10 +1512,15 @@ export default function activate(orca: OrcaWorkerApi): void {
   }
 
   /** Keeps a checked session in the secrets, if the workspace is still the same person's. */
-  async function keepSession(ws: Workspace, session: Session, gen: number): Promise<Workspace[]> {
+  async function keepSession(ws: Workspace, session: Session, gen: number, signal?: AbortSignal): Promise<Workspace[]> {
     const now = (await list()).find((w) => w.teamId === ws.teamId)
     if (!now || now.userId !== ws.userId || (generation.get(ws.teamId) ?? 0) !== gen) throw fail('conflict', `${ws.name} was connected again or disconnected meanwhile.`)
     await orca.secrets.set(sessionKey(ws.teamId), JSON.stringify(session))
+    // Cancelled, logged out or disconnected while it was written: it is not kept.
+    if (signal?.aborted || (generation.get(ws.teamId) ?? 0) !== gen) {
+      await orca.secrets.delete(sessionKey(ws.teamId)).catch(() => undefined)
+      throw fail('cancelled', 'The login was cancelled.')
+    }
     sessions.set(ws.teamId, session)
     return setSession(ws.teamId, 'on')
   }
@@ -1527,15 +1538,30 @@ export default function activate(orca: OrcaWorkerApi): void {
   orca.panels.handle('session.login', async ({ teamId }) => {
     const ws = await sessionWorkspace(teamId)
     if (logins.size) throw fail('conflict', 'A forwarding login is already open. Finish it or cancel it first.')
-    const browser = await loginKit.find()
-    if (!browser) throw fail('unavailable', 'No Chrome, Brave, Edge, Chromium or Arc was found in Applications, so the login cannot open. Forward keeps sending a link.')
+    // The place is taken before any wait, so a second request from another panel is refused.
     const abort = new AbortController()
+    const slot = { abort, done: Promise.resolve() }
+    logins.set(ws.teamId, slot)
+    const free = () => logins.get(ws.teamId) === slot && logins.delete(ws.teamId)
+    let browser: Browser | null
+    try {
+      browser = await loginKit.find()
+    } catch (error) {
+      free()
+      throw error
+    }
+    if (!browser || abort.signal.aborted) {
+      free()
+      if (!browser) throw fail('unavailable', 'No Chrome, Brave, Edge, Chromium or Arc was found in Applications, so the login cannot open. Forward keeps sending a link.')
+      throw fail('cancelled', 'The login was cancelled.')
+    }
+    const found = browser
     const gen = generation.get(ws.teamId) ?? 0
-    const done = (async () => {
+    slot.done = (async () => {
       try {
-        const session = await loginKit.login({ browser, url: ws.url, teamId: ws.teamId, timeoutMs: LOGIN_MS, signal: abort.signal, check: (s) => checkSession(ws, s) })
+        const session = await loginKit.login({ browser: found, url: ws.url, teamId: ws.teamId, timeoutMs: LOGIN_MS, signal: abort.signal, check: (s) => checkSession(ws, s, abort.signal, true) })
         if (abort.signal.aborted) throw fail('cancelled', 'The login was cancelled.')
-        await keepSession(ws, session, gen)
+        await keepSession(ws, session, gen, abort.signal)
         orca.panels.post('session.state', { teamId: ws.teamId, state: 'done' })
         orca.log(`forwarding login done for ${ws.name}`)
       } catch (error) {
@@ -1545,11 +1571,10 @@ export default function activate(orca: OrcaWorkerApi): void {
         orca.panels.post('session.state', { teamId: ws.teamId, state: cancelled ? 'cancelled' : 'failed', ...(cancelled ? {} : { error: `Login to ${ws.name}: ${text}` }) })
         orca.log(`forwarding login for ${ws.name} ended: ${e.code ?? 'error'}`)
       } finally {
-        logins.delete(ws.teamId)
+        free()
       }
     })()
-    logins.set(ws.teamId, { abort, done })
-    return { browser: browser.name }
+    return { browser: found.name }
   })
 
   orca.panels.handle('session.cancel', async ({ teamId }) => {
@@ -1607,11 +1632,17 @@ export default function activate(orca: OrcaWorkerApi): void {
         // Slack may have it already: a second, link forward could make two.
         if (e.code === 'unavailable') throw fail('unavailable', `${e.message}. Check the chat before you forward it again.`)
         orca.log(`chat.shareMessage refused: ${e.slack ?? e.code}`)
-        if (SESSION_GONE.has(String(e.slack))) {
+        // A newer login may have replaced this session meanwhile: only this one is dropped.
+        const kept = await orca.secrets.get(sessionKey(teamId)).catch(() => null)
+        const same = typeof kept === 'string' && kept.includes(JSON.stringify(session.token))
+        if (SESSION_GONE.has(String(e.slack)) && same) {
           sessions.delete(teamId)
           await orca.secrets.delete(sessionKey(teamId)).catch(() => undefined)
           await setSession(teamId, 'expired')
           notice = 'Real forwarding needs a new login: this one went as a link. Log in again from the workspace menu.'
+        } else if (SESSION_GONE.has(String(e.slack))) {
+          sessions.delete(teamId)
+          notice = 'Real forwarding failed: this one went as a link. Forward again to use the new login.'
         } else notice = `Real forwarding failed (${e.slack ?? e.code}): this one went as a link.`
       }
     }

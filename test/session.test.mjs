@@ -19,7 +19,9 @@ import {
   pastedSession,
   sameAccount,
   sessionApi,
+  sessionCall,
   sessionRequest,
+  clearOldProfiles,
   shareParams,
   teamsInLocalConfig,
   tokenFromLocalConfig
@@ -74,7 +76,7 @@ test('the session is used for auth.test and chat.shareMessage only, on the works
 })
 
 test('comment blocks: mentions, channels, groups, broadcasts and links; unknown tokens stay text', () => {
-  const [block] = commentBlocks('hi <@U2|robin> in <#C1|general>, <!subteam^S9|team> <!here> see <https://example.com/a?b=1&amp;c=2|the doc> &lt;x&gt; <mailto:a@b.c>\nbye')
+  const [block] = commentBlocks('hi <@U2|robin> in <#C1|general>, <!subteam^S9|team> <!here> see <https://example.com/a?b=1&amp;c=2|the doc> &lt;x&gt; <mailto:a@b.c> <tel:123>\nbye')
   assert.deepEqual(block.elements[0].elements, [
     { type: 'text', text: 'hi ' },
     { type: 'user', user_id: 'U2' },
@@ -86,7 +88,9 @@ test('comment blocks: mentions, channels, groups, broadcasts and links; unknown 
     { type: 'broadcast', range: 'here' },
     { type: 'text', text: ' see ' },
     { type: 'link', url: 'https://example.com/a?b=1&c=2', text: 'the doc' },
-    { type: 'text', text: ' <x> <mailto:a@b.c>\nbye' }
+    { type: 'text', text: ' <x> ' },
+    { type: 'link', url: 'mailto:a@b.c' },
+    { type: 'text', text: ' <tel:123>\nbye' }
   ])
   assert.equal(commentBlocks('   '), null)
 })
@@ -364,5 +368,45 @@ test('login: no slack.com address, no browser started', async () => {
     assert.equal(fake.launched.length, 0)
   } finally {
     await fake.close()
+  }
+})
+
+test('sessionCall: a refusal is action_failed with Slack\'s error; a 5xx or an unreadable answer is unavailable', async () => {
+  const real = globalThis.fetch
+  const answer = (status, body) => (globalThis.fetch = async () => new Response(body, { status, headers: { 'Content-Type': 'application/json' } }))
+  try {
+    answer(200, '{"ok":false,"error":"invalid_auth"}')
+    await assert.rejects(sessionCall('https://acme.slack.com/api/', SESSION, 'auth.test', {}), (e) => e.code === 'action_failed' && e.slack === 'invalid_auth')
+    answer(302, '')
+    await assert.rejects(sessionCall('https://acme.slack.com/api/', SESSION, 'auth.test', {}), (e) => e.slack === 'session_gone')
+    answer(503, 'down')
+    await assert.rejects(sessionCall('https://acme.slack.com/api/', SESSION, 'auth.test', {}), (e) => e.code === 'unavailable')
+    answer(200, '{"ok":tr')
+    await assert.rejects(sessionCall('https://acme.slack.com/api/', SESSION, 'auth.test', {}), (e) => e.code === 'unavailable')
+    answer(404, 'no')
+    await assert.rejects(sessionCall('https://acme.slack.com/api/', SESSION, 'auth.test', {}), (e) => e.code === 'action_failed' && e.slack === 'http_404')
+    answer(200, '{"ok":true,"team_id":"T1"}')
+    assert.equal((await sessionCall('https://acme.slack.com/api/', SESSION, 'auth.test', {})).team_id, 'T1')
+    // A cancel stops it at once.
+    globalThis.fetch = (url, init) => new Promise((_, reject) => init.signal.addEventListener('abort', () => reject(new Error('aborted'))))
+    const abort = new AbortController()
+    setTimeout(() => abort.abort(), 20)
+    await assert.rejects(sessionCall('https://acme.slack.com/api/', SESSION, 'auth.test', {}, abort.signal), (e) => e.code === 'unavailable')
+  } finally {
+    globalThis.fetch = real
+  }
+})
+
+test('old login profiles are deleted at start; recent ones and other folders stay', async () => {
+  const root = tmpRoot()
+  try {
+    for (const n of ['slack-orca-login-old1', 'slack-orca-login-new1', 'other-folder']) fs.mkdirSync(path.join(root, n))
+    const old = (Date.now() - 60 * 60_000) / 1000
+    fs.utimesSync(path.join(root, 'slack-orca-login-old1'), old, old)
+    fs.utimesSync(path.join(root, 'other-folder'), old, old)
+    assert.equal(await clearOldProfiles(root), 1)
+    assert.deepEqual(leftovers(root).sort(), ['other-folder', 'slack-orca-login-new1'])
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true })
   }
 })

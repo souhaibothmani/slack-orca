@@ -30,6 +30,8 @@ function fakeSlack() {
       if (params.token === 'xoxc-dead') return json({ ok: false, error: 'invalid_auth' })
       if (method === 'auth.test') return json({ ok: true, team_id: slackState.sessionTeam ?? 'T1', user_id: slackState.sessionUser ?? 'U1', url: 'https://acme.slack.com/' })
       if (method === 'chat.shareMessage') {
+        if (slackState.onShare) await slackState.onShare()
+        if (slackState.shareStatus) return new Response('<html>Bad gateway</html>', { status: slackState.shareStatus })
         if (slackState.shareError) return json({ ok: false, error: slackState.shareError })
         return json({ ok: true, channel: params.share_channel, message: { ts: '6.000006' } })
       }
@@ -1833,6 +1835,68 @@ test('forwarding session: log out, disconnect and another person delete it; a ne
     const other = await ask('ws.connect', { token: 'xoxp-acme' })
     assert.equal(other.workspace.session, undefined)
     assert.equal(secrets.has('session.T1'), false)
+  } finally {
+    useLogin(null)
+  }
+})
+
+test('real forward: a 502 or an unreadable answer is not a refusal: no link goes (no double send)', async () => {
+  try {
+    const { ask, secrets } = await loggedIn()
+    slackState.shareStatus = 502
+    await assert.rejects(ask('message.forward', { teamId: 'T1', channel: 'C1', ts: '1.000001', to: 'G1' }), (e) => e.code === 'unavailable')
+    assert.equal(slackState.posted.length, 0)
+    slackState.shareStatus = 200
+    await assert.rejects(ask('message.forward', { teamId: 'T1', channel: 'C1', ts: '1.000001', to: 'G1' }), (e) => e.code === 'unavailable')
+    assert.equal(slackState.posted.length, 0)
+    assert.ok(secrets.has('session.T1'))
+  } finally {
+    useLogin(null)
+  }
+})
+
+test('forwarding login: two at once, only one browser; a network hiccup while waiting is "not yet"', async () => {
+  try {
+    const { ask } = fakeOrca()
+    await ask('ws.connect', { token: 'xoxp-acme' })
+    let finds = 0
+    let release
+    const gate = new Promise((r) => (release = r))
+    const runs = []
+    useLogin({
+      find: async () => (finds++, await gate, { name: 'Google Chrome', path: '/x' }),
+      login: (o) => (runs.push(o), new Promise((_, reject) => o.signal.addEventListener('abort', () => reject(Object.assign(new Error('x'), { code: 'cancelled' })))))
+    })
+    const first = ask('session.login', { teamId: 'T1' })
+    await assert.rejects(ask('session.login', { teamId: 'T1' }), (e) => e.code === 'conflict')
+    release()
+    await first
+    assert.equal(finds, 1)
+    // auth.test cannot reach Slack: the login keeps waiting instead of failing.
+    slackState.sessionDown = true
+    assert.equal(await runs[0].check(ACME_SESSION), false)
+    slackState.sessionDown = false
+    assert.equal(await runs[0].check(ACME_SESSION), true)
+    await ask('session.cancel', { teamId: 'T1' })
+  } finally {
+    useLogin(null)
+  }
+})
+
+test('real forward: a session refused after a newer login replaced it does not delete the new one', async () => {
+  try {
+    const { ask, secrets } = await loggedIn()
+    // Warm the session in memory, then a new login (paste) replaces it while the forward is under way.
+    await ask('message.forward', { teamId: 'T1', channel: 'C1', ts: '1.000001', to: 'G1' })
+    slackState.onShare = async () => {
+      slackState.onShare = null
+      await ask('session.paste', { teamId: 'T1', token: 'xoxc-9-9-new', cookie: 'xoxd-new' })
+    }
+    slackState.shareError = 'invalid_auth'
+    const out = await ask('message.forward', { teamId: 'T1', channel: 'C1', ts: '1.000001', to: 'G1' })
+    assert.equal(out.native, false)
+    assert.equal(JSON.parse(secrets.get('session.T1')).token, 'xoxc-9-9-new')
+    assert.equal((await ask('ws.list')).workspaces[0].session, 'on')
   } finally {
     useLogin(null)
   }
