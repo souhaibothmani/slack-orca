@@ -1478,7 +1478,8 @@ async function startLogin(teamId) {
   const answer = await run(() => request('session.login', { teamId }))
   // The end may come (session.state) before this answer: then nothing waits any more.
   if (S.login?.teamId !== teamId || S.login.state !== 'opening') return render()
-  S.login = answer ? { teamId, browser: answer.browser, state: 'waiting' } : null
+  // browser '': cancelled before a browser opened.
+  S.login = answer?.browser ? { teamId, browser: answer.browser, state: 'waiting' } : null
   render()
 }
 

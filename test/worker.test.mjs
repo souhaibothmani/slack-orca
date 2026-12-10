@@ -1901,3 +1901,21 @@ test('real forward: a session refused after a newer login replaced it does not d
     useLogin(null)
   }
 })
+
+test('forwarding login: a cancel during auth.test ends as cancelled, not as an error', async () => {
+  try {
+    const { ask, posts } = fakeOrca()
+    await ask('ws.connect', { token: 'xoxp-acme' })
+    fakeLogin(async (o) => {
+      await ask('session.cancel', { teamId: 'T1' })
+      slackState.sessionDown = true
+      return (await o.check(ACME_SESSION)) ? ACME_SESSION : null
+    })
+    await ask('session.login', { teamId: 'T1' })
+    for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r))
+    slackState.sessionDown = false
+    assert.deepEqual(loginEnd(posts), [{ teamId: 'T1', state: 'cancelled' }])
+  } finally {
+    useLogin(null)
+  }
+})

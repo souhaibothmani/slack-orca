@@ -1553,7 +1553,9 @@ export default function activate(orca: OrcaWorkerApi): void {
     if (!browser || abort.signal.aborted) {
       free()
       if (!browser) throw fail('unavailable', 'No Chrome, Brave, Edge, Chromium or Arc was found in Applications, so the login cannot open. Forward keeps sending a link.')
-      throw fail('cancelled', 'The login was cancelled.')
+      // Cancelled before a browser opened: not an error; browser '' says nothing waits.
+      orca.panels.post('session.state', { teamId: ws.teamId, state: 'cancelled' })
+      return { browser: '' }
     }
     const found = browser
     const gen = generation.get(ws.teamId) ?? 0
@@ -1566,7 +1568,8 @@ export default function activate(orca: OrcaWorkerApi): void {
         orca.log(`forwarding login done for ${ws.name}`)
       } catch (error) {
         const e = error as Fail
-        const cancelled = e.code === 'cancelled'
+        // A cancel during auth.test fails that call: it is still a cancel, not an error.
+        const cancelled = e.code === 'cancelled' || abort.signal.aborted
         const text = e.code === 'timeout' ? `${e.message} (5 minutes). Try again.` : e.message
         orca.panels.post('session.state', { teamId: ws.teamId, state: cancelled ? 'cancelled' : 'failed', ...(cancelled ? {} : { error: `Login to ${ws.name}: ${text}` }) })
         orca.log(`forwarding login for ${ws.name} ended: ${e.code ?? 'error'}`)
@@ -1633,9 +1636,14 @@ export default function activate(orca: OrcaWorkerApi): void {
         if (e.code === 'unavailable') throw fail('unavailable', `${e.message}. Check the chat before you forward it again.`)
         orca.log(`chat.shareMessage refused: ${e.slack ?? e.code}`)
         // A newer login may have replaced this session meanwhile: only this one is dropped.
-        const kept = await orca.secrets.get(sessionKey(teamId)).catch(() => null)
-        const same = typeof kept === 'string' && kept.includes(JSON.stringify(session.token))
-        if (SESSION_GONE.has(String(e.slack)) && same) {
+        let keptToken: unknown = null
+        try {
+          keptToken = JSON.parse(String((await orca.secrets.get(sessionKey(teamId))) ?? 'null'))?.token ?? null
+        } catch {
+          keptToken = null
+        }
+        const newer = typeof keptToken === 'string' && keptToken !== session.token
+        if (SESSION_GONE.has(String(e.slack)) && !newer) {
           sessions.delete(teamId)
           await orca.secrets.delete(sessionKey(teamId)).catch(() => undefined)
           await setSession(teamId, 'expired')

@@ -435,6 +435,9 @@ export async function browserLogin(o: LoginOptions): Promise<Session> {
       if (!address) await sleep(250, o.signal)
     }
     cdp = await Cdp.open(address)
+    // A cancel ends every DevTools wait at once (the cleanup then closes the browser).
+    const opened = cdp
+    o.signal.addEventListener('abort', () => opened.close(), { once: true })
     const version = await cdp.send('Browser.getVersion').catch(() => ({}))
     const ua = typeof version?.userAgent === 'string' ? version.userAgent : ''
     const attached = new Map<string, string>()
@@ -442,6 +445,7 @@ export async function browserLogin(o: LoginOptions): Promise<Session> {
       stop()
       const { targetInfos = [] } = await cdp.send('Target.getTargets').catch(() => ({ targetInfos: [] }))
       for (const t of targetInfos as { targetId: string; type: string; url: string }[]) {
+        stop()
         if (t.type !== 'page' || !/^https:\/\/([a-z0-9-]+\.)*slack\.com\//.test(t.url)) continue
         let sessionId = attached.get(t.targetId)
         if (!sessionId) {
