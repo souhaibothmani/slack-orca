@@ -262,6 +262,13 @@ const S = {
   /** The Forward window: { m, channel, query, target, comment, sending }; then { channel, title } for the note. */
   forward: null,
   forwarded: null,
+  /** Real forwarding: the login under way { teamId, browser, state: 'opening' | 'waiting' }; the
+   *  "it is on" note { teamId, text }; the Other ways window { teamId, token, cookie, sending }. */
+  login: null,
+  loginNote: null,
+  paste: null,
+  /** Workspaces whose Forward window already offered the login once (plugin storage). */
+  offered: [],
   /** Playback speed for audio, kept in this browser. */
   speed: 1,
   /** vtt url -> full transcript text, or 'loading'. */
@@ -1322,7 +1329,8 @@ async function sendForward() {
   f.sending = false
   if (!answer) return render()
   closeForward()
-  S.forwarded = { channel: answer.channel, title: f.target.title }
+  S.forwarded = { channel: answer.channel, title: f.target.title, native: answer.native === true, notice: answer.notice ?? null }
+  if (answer.notice) S.loginNote = null
   if (f.target.kind === 'user' && !team()?.convs.some((x) => x.id === answer.channel)) {
     const now = S.teams.get(teamId)
     if (now) S.teams.set(teamId, { ...now, convs: [...now.convs, { id: answer.channel, kind: 'dm', name: '', userId: f.target.id }] })
@@ -1330,7 +1338,7 @@ async function sendForward() {
   render()
   setTimeout(() => {
     if (S.forwarded?.channel === answer.channel) (S.forwarded = null), render()
-  }, 8000)
+  }, answer.notice ? 15000 : 8000)
 }
 
 function forwardedNote() {
@@ -1340,7 +1348,7 @@ function forwardedNote() {
     'div',
     { class: 'banner ok' },
     icon('forward'),
-    h('div', { class: 'msg' }, `Forwarded to ${f.title}`),
+    h('div', { class: 'banner-text' }, f.native ? `Forwarded to ${f.title}` : `Sent a link to ${f.title}`, f.notice ? h('div', { class: 'note-line' }, f.notice) : null),
     h('button', { class: 'btn ghost', onclick: () => ((S.forwarded = null), openConv(f.channel)) }, 'Open'),
     h('button', { class: 'icon-btn', title: 'Close', 'aria-label': 'Close note', onclick: () => ((S.forwarded = null), render()) }, icon('x'))
   )
@@ -1413,6 +1421,7 @@ function forwardModal() {
               results.length ? null : h('div', { class: 'empty' }, 'No results.')
             )
           ],
+      forwardMode(),
       h('textarea', {
         class: 'field fwd-comment',
         key: 'fwd-comment',
@@ -1432,6 +1441,168 @@ function forwardModal() {
         h('button', { class: 'btn ghost', onclick: closeForward }, 'Cancel'),
         h('button', { class: 'btn primary', disabled: !f.target || f.sending, onclick: sendForward }, f.sending ? 'Forwarding…' : 'Forward')
       )
+    )
+  )
+}
+
+// ---------- real forwarding: a login per workspace (the worker keeps a browser session) ----------
+
+const OFFER_KEY = 'forward.offered'
+
+async function loadOffered() {
+  try {
+    const saved = await orca.storage.get(OFFER_KEY)
+    if (Array.isArray(saved)) S.offered = saved.filter((x) => typeof x === 'string')
+  } catch {}
+}
+
+/** The Forward window offers the login once per workspace: "Not now" or a login ends the offer. */
+async function endOffer(teamId) {
+  if (S.offered.includes(teamId)) return
+  S.offered = [...S.offered, teamId]
+  render()
+  try {
+    const stored = await orca.storage.get(OFFER_KEY)
+    const all = Array.isArray(stored) ? stored : []
+    if (!all.includes(teamId)) await orca.storage.set(OFFER_KEY, [...all, teamId])
+  } catch {}
+}
+
+async function startLogin(teamId) {
+  if (S.login || !teamId) return
+  S.menu = false
+  S.loginNote = null
+  void endOffer(teamId)
+  S.login = { teamId, browser: '', state: 'opening' }
+  render()
+  const answer = await run(() => request('session.login', { teamId }))
+  // The end may come (session.state) before this answer: then nothing waits any more.
+  if (S.login?.teamId !== teamId || S.login.state !== 'opening') return render()
+  S.login = answer ? { teamId, browser: answer.browser, state: 'waiting' } : null
+  render()
+}
+
+function cancelLogin() {
+  const l = S.login
+  if (l) void run(() => request('session.cancel', { teamId: l.teamId }))
+}
+
+async function logoutForward(teamId) {
+  S.menu = false
+  const answer = await run(() => request('session.logout', { teamId }))
+  if (answer) setWorkspaces(answer.workspaces)
+}
+
+function openPaste(teamId) {
+  S.menu = false
+  S.paste = { teamId, token: '', cookie: '', sending: false }
+  render()
+  fieldEl('paste-token')?.focus()
+}
+
+async function sendPaste() {
+  const p = S.paste
+  if (!p || p.sending || !p.token.trim() || !p.cookie.trim()) return
+  p.sending = true
+  render()
+  const answer = await run(() => request('session.paste', { teamId: p.teamId, token: p.token.trim(), cookie: p.cookie.trim() }))
+  if (S.paste !== p) return
+  p.sending = false
+  if (!answer) return render()
+  S.paste = null
+  setWorkspaces(answer.workspaces)
+  showLoginNote(p.teamId)
+}
+
+function showLoginNote(teamId) {
+  const name = S.workspaces?.find((w) => w.teamId === teamId)?.name ?? 'this workspace'
+  const note = { teamId, text: `Real forwarding is on for ${name}.` }
+  S.loginNote = note
+  render()
+  setTimeout(() => S.loginNote === note && ((S.loginNote = null), render()), 8000)
+}
+
+/** The login under way, or its result: on the page, and in the Forward window. */
+function loginBanner(inModal = false) {
+  const l = S.login
+  if (l) {
+    const name = S.workspaces?.find((w) => w.teamId === l.teamId)?.name ?? 'the workspace'
+    const text = l.state === 'opening' ? 'Opening a browser to log in…' : `Log in to ${name} in the ${l.browser} window that opened. It closes by itself once you are in.`
+    return h('div', { class: `banner login${inModal ? ' modal-error' : ''}` }, icon('lock'), h('div', { class: 'banner-text' }, text), h('button', { class: 'btn ghost', onclick: cancelLogin }, 'Cancel'))
+  }
+  const n = S.loginNote
+  if (n && (!inModal || n.teamId === S.nav.team))
+    return h('div', { class: `banner ok${inModal ? ' modal-error' : ''}` }, icon('check'), h('div', { class: 'banner-text' }, n.text), h('button', { class: 'icon-btn', title: 'Close', 'aria-label': 'Close note', onclick: () => ((S.loginNote = null), render()) }, icon('x')))
+  return null
+}
+
+/** In the Forward window: which forward will happen, and the login when there is no session. */
+function forwardMode() {
+  const w = ws()
+  if (!w) return null
+  if (w.session === 'on') return [loginBanner(true), h('div', { class: 'fwd-mode on' }, icon('check'), h('span', {}, 'Real forward'))]
+  const busy = Boolean(S.login)
+  const again = w.session === 'expired'
+  const offer = !again && !busy && !S.offered.includes(w.teamId)
+  return [
+    loginBanner(true),
+    offer
+      ? h(
+          'div',
+          { class: 'fwd-offer' },
+          h('div', {}, 'Forward here sends a link, so a voice message or a file cannot be played from it. Log in to ', h('b', {}, w.name), ' once to forward as Slack does.'),
+          h(
+            'div',
+            { class: 'modal-actions' },
+            h('button', { class: 'btn ghost', onclick: () => endOffer(w.teamId) }, 'Not now'),
+            h('button', { class: 'btn primary', onclick: () => startLogin(w.teamId) }, 'Log in')
+          )
+        )
+      : null,
+    h(
+      'div',
+      { class: 'fwd-mode' },
+      icon('link'),
+      h('span', {}, 'Sends a link'),
+      busy ? null : [h('span', {}, '·'), h('button', { class: 'link-btn', onclick: () => startLogin(w.teamId) }, again ? 'Log in again for real forwarding' : 'Log in for real forwarding')]
+    )
+  ]
+}
+
+/** Other ways: paste a browser session (the xoxc- token and the d cookie). */
+function pasteModal() {
+  const p = S.paste
+  if (!p) return null
+  const name = S.workspaces?.find((w) => w.teamId === p.teamId)?.name ?? 'the workspace'
+  const close = () => ((S.paste = null), render())
+  return h(
+    'div',
+    { class: 'modal-back', onclick: close },
+    h(
+      'div',
+      { class: 'modal', role: 'dialog', 'aria-label': 'Paste a browser session', onclick: (e) => e.stopPropagation() },
+      h('div', { class: 'modal-head' }, h('span', { class: 'grow' }, 'Real forwarding: other ways'), h('button', { class: 'icon-btn', title: 'Close', 'aria-label': 'Close', onclick: close }, icon('x'))),
+      h(
+        'div',
+        { class: 'paste-help' },
+        `In a browser logged in to ${name}, open the developer tools on the Slack tab. In the console, `,
+        h('code', {}, 'JSON.parse(localStorage.localConfig_v2).teams'),
+        ` shows the "token" of ${name} (xoxc-…); under Application → Cookies, copy the value of "d" (xoxd-…). Both are checked with Slack, then kept in Orca's secrets.`
+      ),
+      h('input', { class: 'field', key: 'paste-token', keep: true, type: 'password', value: p.token, placeholder: 'xoxc-…', 'aria-label': 'Session token', oninput: (e) => (p.token = e.target.value) }),
+      h('input', {
+        class: 'field',
+        key: 'paste-cookie',
+        keep: true,
+        type: 'password',
+        value: p.cookie,
+        placeholder: 'xoxd-…',
+        'aria-label': 'd cookie',
+        oninput: (e) => (p.cookie = e.target.value),
+        onkeydown: (e) => e.key === 'Enter' && (e.preventDefault(), sendPaste())
+      }),
+      S.error ? h('div', { class: 'banner error modal-error' }, icon('alert'), h('div', { class: 'msg' }, S.error)) : null,
+      h('div', { class: 'modal-actions' }, h('button', { class: 'btn ghost', onclick: close }, 'Cancel'), h('button', { class: 'btn primary', disabled: p.sending, onclick: sendPaste }, p.sending ? 'Checking…' : 'Save'))
     )
   )
 }
@@ -1604,6 +1775,7 @@ function page(head, body, foot, bodyClass = '') {
     head ? h('div', { class: 'head' }, head) : null,
     errorBanner(),
     forwardedNote(),
+    S.forward ? null : loginBanner(),
     h('div', { class: `body ${bodyClass}`, key: 'body' }, body),
     foot ? h('div', { class: 'foot' }, foot) : null
   )
@@ -3034,8 +3206,25 @@ function wsMenu() {
     S.iconsLoaded && !Object.keys(S.teamIcons).length ? h('div', { class: 'menu-note' }, 'No logos: the workspaces have none, or the Slack app lacks the team:read permission.') : null,
     h('div', { class: 'sep' }),
     h('button', { class: 'item', onclick: () => go({ screen: 'add', team: S.nav.team }) }, icon('plus'), h('span', { class: 'grow' }, 'Add workspace')),
+    forwardItems(),
     ws() ? h('button', { class: 'item danger', onclick: () => disconnect(S.nav.team) }, icon('x'), h('span', { class: 'grow' }, `Disconnect ${ws().name}`)) : null
   )
+}
+
+/** The workspace menu's real forwarding items: log in (or again), other ways, log out. */
+function forwardItems() {
+  const w = ws()
+  if (!w) return null
+  if (w.session === 'on') return h('button', { class: 'item', onclick: () => logoutForward(w.teamId) }, icon('forward'), h('span', { class: 'grow' }, 'Log out of forwarding'))
+  return [
+    h(
+      'button',
+      { class: 'item', disabled: Boolean(S.login), onclick: () => startLogin(w.teamId) },
+      icon('forward'),
+      h('span', { class: 'grow' }, w.session === 'expired' ? 'Log in again for real forwarding' : 'Log in to enable real forwarding')
+    ),
+    h('button', { class: 'item sub', onclick: () => openPaste(w.teamId) }, h('span', { class: 'grow' }, 'Other ways to log in'))
+  ]
 }
 
 /** A muted workspace sends no desktop notification and counts nothing in Orca's status bar. */
@@ -3902,7 +4091,7 @@ function render() {
   if (same) for (const el of root.querySelectorAll('[data-keep]')) kept.set(el.dataset.k, el)
   const next = screen()
   // Windows over the page (Forward, the image view) are redrawn with it, their fields kept too.
-  const layers = [next, forwardModal(), lightbox()].filter(Boolean)
+  const layers = [next, forwardModal(), pasteModal(), lightbox()].filter(Boolean)
   for (const fresh of layers.flatMap((l) => [...l.querySelectorAll('[data-keep]')])) {
     const old = kept.get(fresh.dataset.k)
     if (!old || old.tagName !== fresh.tagName) continue
@@ -4049,6 +4238,7 @@ document.addEventListener('keydown', (e) => {
   }
   if (S.nav.screen === 'search' && e.key === 'Escape' && !S.lightbox && !S.forward && e.target?.dataset?.k !== 'search-q') return closeSearch()
   if (e.key === 'Escape' && S.lightbox) closeLightbox()
+  else if (e.key === 'Escape' && S.paste) (S.paste = null), render()
   else if (e.key === 'Escape' && S.forward) closeForward()
 })
 
@@ -4146,11 +4336,21 @@ orca.plugin.on('notify.open', async ({ target }) => {
   void request('notify.pending').catch(() => undefined)
 })
 
+// A forwarding login ended (the list with the session follows as ws.changed).
+orca.plugin.on('session.state', ({ teamId, state, error }) => {
+  if (S.login?.teamId === teamId) S.login = null
+  if (state === 'done') showLoginNote(teamId)
+  else if (state === 'failed') S.error = error ?? 'The login failed.'
+  render()
+})
+
 orca.plugin.on('ws.changed', ({ workspaces }) => {
   for (const id of S.teams.keys()) if (!workspaces.some((w) => w.teamId === id)) S.teams.delete(id)
   for (const id of ctxMemo.keys()) if (!workspaces.some((w) => w.teamId === id)) ctxMemo.delete(id)
   for (const key of threadCache.keys()) if (!workspaces.some((w) => key.startsWith(`${w.teamId}:`))) dropCachedThread(key)
   setWorkspaces(workspaces)
+  // "Real forwarding is on" goes once the session is not on any more.
+  if (S.loginNote && workspaces.find((w) => w.teamId === S.loginNote.teamId)?.session !== 'on') S.loginNote = null
   // A workspace connected now gets its emoji analysis too.
   void seedEmojiUsage()
 })
@@ -4233,11 +4433,13 @@ void started.then(() => {
   void openPending()
 })
 void loadFavorites()
+void loadOffered().then(() => render())
 void loadEmojiUsage().then(() => render())
 // Favourites or emoji counts changed in another panel.
 try {
   orca.storage.onDidChange?.(({ key }) => {
     if (key === FAV_KEY) void loadFavorites()
+    if (key === OFFER_KEY) void loadOffered().then(() => render())
     if (key === EMOJI_KEY) void loadEmojiUsage().then(() => render())
   })
 } catch {}

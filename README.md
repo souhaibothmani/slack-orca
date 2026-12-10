@@ -50,6 +50,49 @@ Slack in Orca's right sidebar, as yourself. Two screens:
    under it; **Show full transcript** loads the rest. A YouTube or article link shows a card with
    its picture; a click opens it in the browser (Orca's frame cannot embed a video player).
 
+## Real forwarding (login)
+
+Slack's public API has no forward. Without a login, **Forward** posts the message's link with your
+comment, and Slack shows a preview: a voice message or a file in it cannot be played there. Slack's
+own apps forward with `chat.shareMessage`, an **unofficial, internal Slack method** that only takes a
+browser session (an `xoxc-` token with the `d` cookie), never the app's `xoxp-` token.
+
+**Log in to enable real forwarding** (workspace menu, or once in the Forward window) does this:
+
+1. The worker looks for Google Chrome, Brave, Microsoft Edge, Chromium or Arc in `/Applications`
+   (then `~/Applications`), in that order.
+2. It starts that browser on a **new, empty, temporary profile** (folder only you can read, `0700`),
+   with its DevTools port on `127.0.0.1` only, at `https://<your workspace>.slack.com/`. Your normal
+   browser profile is not touched; links to the Slack desktop app are blocked in that window, so the
+   login stays in the browser.
+3. You log in as usual (email code, Google, SSO). The worker watches only the Slack tabs: once the web
+   client has loaded, it reads this workspace's `xoxc-` token (`localStorage.localConfig_v2`) and the
+   `d` cookie, and checks them with `auth.test`: the workspace **and the person** must be the ones
+   connected here, or the session is refused.
+4. The browser is closed and the temporary profile deleted, also on Cancel, after 5 minutes without a
+   login, and when Orca stops the plugin.
+
+What is kept: the `xoxc-` token, the `d` cookie and the browser's user agent, **in Orca's secrets only**
+(the system keychain, where the `xoxp-` token is), never in the plugin's storage and never in the log.
+Without a system keychain the login is refused. The session is sent only to your workspace's own
+address (`https://<workspace>.slack.com/api/`), and used only for `chat.shareMessage` and `auth.test`
+(to check it): everything else still goes through the `xoxp-` token.
+
+With a session, Forward says **Real forward** and works as Slack's Forward (to a channel, a DM, a group
+DM, or a person without a DM yet: the DM is opened first with the `xoxp-` token). Without one it says
+**Sends a link**. When Slack refuses the session (it expired, you logged out of Slack in that browser
+session, or Slack changed the method), that one forward goes as a link, the panel says **Real
+forwarding needs a new login** once, and the session is deleted; log in again from the workspace menu.
+
+**Log out of forwarding** (workspace menu) deletes the session; **Disconnect** deletes it too, and so
+does connecting the workspace as another person. **Other ways to log in** (under the login item) takes
+a token and a `d` cookie copied from a browser's developer tools, checked the same way.
+
+Because `chat.shareMessage` is not a public API, Slack can change or remove it at any time; Forward
+then falls back to the link. Sources for the request: [c3-oss/slack-mcp-server](https://github.com/c3-oss/slack-mcp-server)
+(`pkg/provider/edge/chat.go`), the cookies and the login idea: [rusq/slackdump](https://github.com/rusq/slackdump)
+and [rusq/slackauth](https://github.com/rusq/slackauth).
+
 ## Accents by holding a vowel
 
 In every text box of the panel, hold a, e, i, o or u for a moment: the letter becomes à, è, ì, ò
@@ -221,6 +264,9 @@ at the next start of Orca. Custom emoji of the workspace are not in the pickers,
 - `panel/logic.js`: Slack text in and out (mrkdwn, mentions, escaping), the picker, lists, times.
 - `src/worker.ts`: the only part that calls Slack. It runs on the machine where the Orca app runs
   (your desktop), not on an SSH host. The token goes only to `slack.com/api` and `files.slack.com`.
+- `src/session.ts`: real forwarding: the `chat.shareMessage` request, the browser login over the
+  DevTools protocol (Node's own WebSocket, no dependency), and the session checks. The session goes
+  only to `https://<workspace>.slack.com/api/`.
 - `src/protocol.ts`: the request and event types both sides share.
 - `src/notify.ts`: native notifications that open the chat on a click (shared by the Orca plugins;
   copied as it is). `assets/notify.png` is their icon.

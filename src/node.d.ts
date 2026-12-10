@@ -66,3 +66,24 @@ declare module 'node:fs/promises' {
 declare module 'node:path' {
   export function join(...parts: string[]): string
 }
+
+// src/session.ts: the browser for the forwarding login, and its temporary profile.
+declare module 'node:child_process' {
+  export function spawn(
+    file: string,
+    args: string[],
+    options: { stdio: 'ignore' }
+  ): {
+    on(event: 'exit', listener: (code: number | null, signal: string | null) => void): void
+    on(event: 'error', listener: (error: Error) => void): void
+    kill(signal?: string): boolean
+  }
+}
+declare module 'node:os' {
+  export function homedir(): string
+}
+declare module 'node:fs/promises' {
+  export function mkdtemp(prefix: string): Promise<string>
+  export function chmod(path: string, mode: number): Promise<void>
+  export function readFile(path: string, encoding: 'utf8'): Promise<string>
+}

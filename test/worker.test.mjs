@@ -2,7 +2,7 @@
 // node --experimental-strip-types --test test/
 import assert from 'node:assert/strict'
 import { beforeEach, test } from 'node:test'
-import activate, { publicHttps, OPTIONAL_SCOPES, SCOPES, STATE_VERSION, baseline, compute, deactivate, emptyState, fitPage, flushWrites, loadTextLogic, mergeReplies, pruneMarks, sameItems, noteOf, readable, sinceDay, toHit, useClipboard, useNotifyOptions } from '../src/worker.ts'
+import activate, { publicHttps, OPTIONAL_SCOPES, SCOPES, STATE_VERSION, baseline, compute, deactivate, emptyState, fitPage, flushWrites, loadTextLogic, mergeReplies, pruneMarks, sameItems, noteOf, readable, sinceDay, toHit, useClipboard, useLogin, useNotifyOptions } from '../src/worker.ts'
 
 const ALL_SCOPES = SCOPES.join(',')
 let calls
@@ -20,6 +20,21 @@ function fakeSlack() {
       if (href.includes('huge')) return new Response(new Uint8Array(100_000), { status: 200, headers: { 'content-type': 'image/jpeg' } })
       return new Response(new Uint8Array([255, 216, 255]), { status: 200, headers: { 'content-type': 'image/jpeg' } })
     }
+    if (href.startsWith('https://acme.slack.com/api/')) {
+      // The browser session (real forwarding): token in the form, the d cookie in a header.
+      const method = href.replace('https://acme.slack.com/api/', '')
+      const params = Object.fromEntries(new URLSearchParams(String(init.body)))
+      calls.push({ method: 'SESSION ' + method, params, cookie: init.headers.Cookie, ua: init.headers['User-Agent'], auth: init.headers.Authorization, redirect: init.redirect })
+      const json = (body) => new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      if (slackState.sessionDown) throw new TypeError('fetch failed')
+      if (params.token === 'xoxc-dead') return json({ ok: false, error: 'invalid_auth' })
+      if (method === 'auth.test') return json({ ok: true, team_id: slackState.sessionTeam ?? 'T1', user_id: slackState.sessionUser ?? 'U1', url: 'https://acme.slack.com/' })
+      if (method === 'chat.shareMessage') {
+        if (slackState.shareError) return json({ ok: false, error: slackState.shareError })
+        return json({ ok: true, channel: params.share_channel, message: { ts: '6.000006' } })
+      }
+      return json({ ok: false, error: 'unknown_method' })
+    }
     if (href.startsWith('https://files.slack.com/')) {
       calls.push({ method: 'FILE ' + (init.method ?? 'GET'), url: href, auth: init.headers?.Authorization, size: init.body?.length, redirect: init.redirect })
       if (href.includes('/upload/')) return new Response('OK', { status: 200 })
@@ -35,7 +50,7 @@ function fakeSlack() {
     if (auth === 'Bearer xoxp-revoked') return json({ ok: false, error: 'token_revoked' })
     if (method === 'auth.test') {
       const team = auth.includes('side') ? { team_id: 'T2', team: 'Side' } : { team_id: 'T1', team: 'Acme' }
-      return json({ ok: true, ...team, url: 'https://acme.slack.com/', user_id: 'U1', user: 'sam' }, { 'x-oauth-scopes': scopes })
+      return json({ ok: true, ...team, url: 'https://acme.slack.com/', user_id: slackState.xoxpUser ?? 'U1', user: 'sam' }, { 'x-oauth-scopes': scopes })
     }
     if (method === 'users.conversations' && slackState.convsDown) return json({ ok: false, error: 'ratelimited' })
     if (method === 'users.conversations') {
@@ -138,6 +153,7 @@ function fakeOrca({ keychain = true, storage: shared, secrets: sharedSecrets } =
   const storage = shared ?? new Map()
   const secrets = sharedSecrets ?? new Map()
   const posts = []
+  const logs = []
   const hostCalls = []
   const orca = {
     host: {
@@ -157,7 +173,7 @@ function fakeOrca({ keychain = true, storage: shared, secrets: sharedSecrets } =
       keys: async () => [...storage.keys()]
     },
     secrets: { get: async (k) => secrets.get(k) ?? null, set: async (k, v) => void secrets.set(k, v), delete: async (k) => void secrets.delete(k) },
-    log: () => {}
+    log: (line) => logs.push(String(line))
   }
   globalThis.setInterval = (fn) => (timers.push(fn), 0)
   globalThis.setTimeout = (fn) => (timers.push(fn), 0)
@@ -181,7 +197,7 @@ function fakeOrca({ keychain = true, storage: shared, secrets: sharedSecrets } =
     for (let i = 0; i < 50; i++) await new Promise((r) => realTimeout(r, 0))
   }
   const callsOf = (name) => hostCalls.filter((c) => c.name === name).map((c) => c.params)
-  return { ask, storage, secrets, posts, shown, tick, start, settle, callsOf }
+  return { ask, storage, secrets, posts, logs, shown, tick, start, settle, callsOf }
 }
 
 // No alerter: a Mac with it installed shows no real notification while the tests run.
@@ -1074,7 +1090,7 @@ test('forward: the permalink goes to the chosen conversation, the comment above;
   const { ask } = fakeOrca()
   await ask('ws.connect', { token: 'xoxp-acme' })
   const out = await ask('message.forward', { teamId: 'T1', channel: 'C1', ts: '1.000001', to: 'G1', comment: 'look at this &amp; that' })
-  assert.deepEqual(out, { channel: 'G1', ts: '5.000005' })
+  assert.deepEqual(out, { channel: 'G1', ts: '5.000005', native: false })
   assert.deepEqual(slackState.posted.at(-1), { channel: 'G1', text: 'look at this &amp; that\nhttps://acme.slack.com/archives/C1/p1000001', unfurl_links: 'true' })
   await ask('message.forward', { teamId: 'T1', channel: 'C1', ts: '1.000001', toUser: 'U9' })
   assert.equal(slackState.posted.at(-1).channel, 'D77')
@@ -1625,4 +1641,199 @@ test('notification lines: the app, then who and where (no leading app name twice
   const args = alerterArgs(note, null, 'slack-orca', 'Slack')
   assert.deepEqual(args.slice(0, 2), ['--title=Slack', '--message=perchè nella struttura'])
   assert.ok(args.includes('--subtitle=Pieri · #tech-brevita · Finikos'))
+})
+
+// ---------- real forwarding (browser session) ----------
+
+const ACME_SESSION = { token: 'xoxc-1111-2222-3333-abcdef', cookie: 'xoxd-abc%2Fdef%3D', ua: 'Mozilla/5.0 Fake' }
+/** A fake login: no browser; `run` gets the options and answers like browserLogin. */
+function fakeLogin(run, browser = { name: 'Google Chrome', path: '/x' }) {
+  const seen = []
+  useLogin({ find: async () => browser, login: (o) => (seen.push(o), run(o)) })
+  return seen
+}
+const sessionCalls = () => calls.filter((c) => c.method.startsWith('SESSION '))
+const loginEnd = (posts) => posts.filter((p) => p.event === 'session.state').map((p) => p.payload)
+
+async function loggedIn(extra = {}) {
+  const orca = fakeOrca(extra)
+  await orca.ask('ws.connect', { token: 'xoxp-acme' })
+  fakeLogin(async (o) => ((await o.check(ACME_SESSION)) ? ACME_SESSION : Promise.reject(new Error('not ready'))))
+  await orca.ask('session.login', { teamId: 'T1' })
+  await orca.settle()
+  return orca
+}
+
+test('forwarding login: the session is checked with auth.test, kept in the secrets only, the list says on', async () => {
+  try {
+    const { ask, secrets, storage, posts, logs } = await loggedIn()
+    assert.deepEqual(loginEnd(posts), [{ teamId: 'T1', state: 'done' }])
+    assert.deepEqual(JSON.parse(secrets.get('session.T1')), ACME_SESSION)
+    assert.equal(storage.get('workspaces')[0].session, 'on')
+    assert.ok(![...storage.values()].some((v) => JSON.stringify(v).includes('xoxc-')), 'never in storage')
+    const check = sessionCalls()[0]
+    assert.equal(check.method, 'SESSION auth.test')
+    assert.equal(check.params.token, ACME_SESSION.token)
+    assert.match(check.cookie, /^d=xoxd-abc%2Fdef%3D; d-s=\d+$/)
+    assert.equal(check.auth, undefined)
+    assert.equal(check.redirect, 'manual')
+    assert.ok(!logs.some((l) => /xox[cdp]-/.test(l)), 'no token or cookie in the logs')
+    assert.equal((await ask('ws.list')).workspaces[0].session, 'on')
+  } finally {
+    useLogin(null)
+  }
+})
+
+test('forwarding login: another account is refused, nothing is kept', async () => {
+  try {
+    const { ask, secrets, posts } = fakeOrca()
+    await ask('ws.connect', { token: 'xoxp-acme' })
+    fakeLogin(async (o) => ((await o.check(ACME_SESSION)) ? ACME_SESSION : null))
+    slackState.sessionUser = 'U5'
+    await ask('session.login', { teamId: 'T1' })
+    await new Promise((r) => setImmediate(r))
+    for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r))
+    const [end] = loginEnd(posts)
+    assert.equal(end.state, 'failed')
+    assert.match(end.error, /another account/)
+    assert.equal(secrets.has('session.T1'), false)
+    slackState.sessionUser = undefined
+    slackState.sessionTeam = 'T2'
+    await assert.rejects(ask('session.paste', { teamId: 'T1', token: 'xoxc-1-2-abc', cookie: 'xoxd-a' }), (e) => e.code === 'conflict' && /another workspace/.test(e.message))
+    assert.equal(secrets.has('session.T1'), false)
+  } finally {
+    useLogin(null)
+  }
+})
+
+test('forwarding login: no browser, no keychain, one at a time, cancel', async () => {
+  try {
+    const plain = fakeOrca({ keychain: false })
+    await plain.ask('ws.connect', { token: 'xoxp-acme' })
+    fakeLogin(async () => ACME_SESSION)
+    await assert.rejects(plain.ask('session.login', { teamId: 'T1' }), (e) => e.code === 'not_permitted' && /keychain/.test(e.message))
+    await assert.rejects(plain.ask('session.paste', { teamId: 'T1', token: 'xoxc-1-2-abc', cookie: 'xoxd-a' }), (e) => e.code === 'not_permitted')
+
+    const { ask, posts } = fakeOrca()
+    await ask('ws.connect', { token: 'xoxp-acme' })
+    useLogin({ find: async () => null, login: async () => ACME_SESSION })
+    await assert.rejects(ask('session.login', { teamId: 'T1' }), (e) => e.code === 'unavailable' && /No Chrome/.test(e.message))
+
+    // A login that waits until it is cancelled, as the real one does.
+    const seen = fakeLogin((o) => new Promise((_, reject) => o.signal.addEventListener('abort', () => reject(Object.assign(new Error('The login was cancelled.'), { code: 'cancelled' })))))
+    assert.deepEqual(await ask('session.login', { teamId: 'T1' }), { browser: 'Google Chrome' })
+    assert.equal(seen[0].url, 'https://acme.slack.com/')
+    assert.equal(seen[0].timeoutMs, 5 * 60_000)
+    await assert.rejects(ask('session.login', { teamId: 'T1' }), (e) => e.code === 'conflict')
+    await ask('session.cancel', { teamId: 'T1' })
+    for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r))
+    assert.deepEqual(loginEnd(posts), [{ teamId: 'T1', state: 'cancelled' }])
+    // The worker going away cancels a login under way too.
+    fakeLogin((o) => new Promise((_, reject) => o.signal.addEventListener('abort', () => reject(Object.assign(new Error('x'), { code: 'cancelled' })))))
+    await ask('session.login', { teamId: 'T1' })
+    await deactivate()
+    for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r))
+    assert.equal(loginEnd(posts).at(-1).state, 'cancelled')
+  } finally {
+    useLogin(null)
+  }
+})
+
+test('real forward: chat.shareMessage on the workspace host with the session; a person gets a DM first (xoxp)', async () => {
+  try {
+    const { ask } = await loggedIn()
+    calls.length = 0
+    const out = await ask('message.forward', { teamId: 'T1', channel: 'C1', ts: '1.000001', to: 'G1', comment: 'look &amp; see' })
+    assert.deepEqual(out, { channel: 'G1', ts: '6.000006', native: true })
+    const share = calls.find((c) => c.method === 'SESSION chat.shareMessage')
+    assert.equal(share.params.token, ACME_SESSION.token)
+    assert.deepEqual([share.params.channel, share.params.timestamp, share.params.share_channel], ['C1', '1.000001', 'G1'])
+    assert.equal(JSON.parse(share.params.blocks)[0].elements[0].elements[0].text, 'look & see')
+    assert.equal(share.ua, 'Mozilla/5.0 Fake')
+    assert.equal(slackState.posted.length, 0, 'no link posted')
+    assert.ok(!calls.some((c) => c.method === 'chat.getPermalink'))
+
+    calls.length = 0
+    await ask('message.forward', { teamId: 'T1', channel: 'C1', ts: '1.000001', toUser: 'U9' })
+    assert.deepEqual(calls.map((c) => c.method), ['conversations.open', 'SESSION chat.shareMessage'])
+    assert.equal(calls[0].auth, 'Bearer xoxp-acme')
+    assert.equal(calls[1].params.share_channel, 'D77')
+    assert.equal(calls[1].params.blocks, undefined)
+  } finally {
+    useLogin(null)
+  }
+})
+
+test('real forward refused as a session: a link goes, the user is told once, the session is marked expired', async () => {
+  try {
+    const { ask, secrets, posts } = await loggedIn()
+    slackState.shareError = 'invalid_auth'
+    const out = await ask('message.forward', { teamId: 'T1', channel: 'C1', ts: '1.000001', to: 'G1' })
+    assert.equal(out.native, false)
+    assert.match(out.notice, /needs a new login/)
+    assert.equal(slackState.posted.at(-1).text, 'https://acme.slack.com/archives/C1/p1000001')
+    assert.equal(secrets.has('session.T1'), false)
+    assert.equal(posts.filter((p) => p.event === 'ws.changed').at(-1).payload.workspaces[0].session, 'expired')
+    // Next time: no session call, a link, no notice again.
+    calls.length = 0
+    const again = await ask('message.forward', { teamId: 'T1', channel: 'C1', ts: '1.000001', to: 'G1' })
+    assert.deepEqual(again, { channel: 'G1', ts: '5.000005', native: false })
+    assert.equal(sessionCalls().length, 0)
+    // A new login turns it on again.
+    slackState.shareError = undefined
+    await ask('session.login', { teamId: 'T1' })
+    await new Promise((r) => setTimeout(r, 10))
+    assert.equal((await ask('ws.list')).workspaces[0].session, 'on')
+  } finally {
+    useLogin(null)
+  }
+})
+
+test('real forward: unknown_method also expires; another refusal sends a link and keeps the session; no network, no second send', async () => {
+  try {
+    const { ask, secrets } = await loggedIn()
+    slackState.shareError = 'channel_not_found'
+    const out = await ask('message.forward', { teamId: 'T1', channel: 'C1', ts: '1.000001', to: 'G1' })
+    assert.deepEqual([out.native, /channel_not_found/.test(out.notice)], [false, true])
+    assert.ok(secrets.has('session.T1'))
+    slackState.shareError = undefined
+    slackState.sessionDown = true
+    const before = slackState.posted.length
+    await assert.rejects(ask('message.forward', { teamId: 'T1', channel: 'C1', ts: '1.000001', to: 'G1' }), (e) => e.code === 'unavailable' && /Check the chat/.test(e.message))
+    assert.equal(slackState.posted.length, before)
+    slackState.sessionDown = false
+    slackState.shareError = 'unknown_method'
+    const gone = await ask('message.forward', { teamId: 'T1', channel: 'C1', ts: '1.000001', to: 'G1' })
+    assert.match(gone.notice, /needs a new login/)
+    assert.equal(secrets.has('session.T1'), false)
+  } finally {
+    useLogin(null)
+  }
+})
+
+test('forwarding session: log out, disconnect and another person delete it; a new token for the same person keeps it', async () => {
+  try {
+    const { ask, secrets } = await loggedIn()
+    await ask('ws.connect', { token: 'xoxp-acme' })
+    assert.ok(secrets.has('session.T1'))
+    assert.equal((await ask('ws.list')).workspaces[0].session, 'on')
+    const out = await ask('session.logout', { teamId: 'T1' })
+    assert.equal(out.workspaces[0].session, undefined)
+    assert.equal(secrets.has('session.T1'), false)
+
+    await ask('session.paste', { teamId: 'T1', token: 'xoxc-1-2-abc', cookie: 'd=xoxd-a%2Fb' })
+    assert.deepEqual(JSON.parse(secrets.get('session.T1')), { token: 'xoxc-1-2-abc', cookie: 'xoxd-a%2Fb', ua: '' })
+    await ask('ws.disconnect', { teamId: 'T1' })
+    assert.equal(secrets.has('session.T1'), false)
+
+    // Another person connects the same workspace: the first one's session goes.
+    await ask('ws.connect', { token: 'xoxp-acme' })
+    await ask('session.paste', { teamId: 'T1', token: 'xoxc-1-2-abc', cookie: 'xoxd-a' })
+    slackState.xoxpUser = 'U5'
+    const other = await ask('ws.connect', { token: 'xoxp-acme' })
+    assert.equal(other.workspace.session, undefined)
+    assert.equal(secrets.has('session.T1'), false)
+  } finally {
+    useLogin(null)
+  }
 })

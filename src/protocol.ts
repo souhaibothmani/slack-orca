@@ -40,11 +40,23 @@ declare module 'orca' {
     'file.vtt': { input: { teamId: string; url: string }; output: { text: string } }
     /** A link preview's public image as a data: URL. */
     'preview.image': { input: { url: string }; output: { dataUrl: string } }
-    /** Posts the message's permalink in `to` (or a DM with `toUser`), with `comment` (Slack text) above. */
+    /**
+     * Forwards to `to` (or a DM with `toUser`), with `comment` (Slack text). `native`: a real
+     * forward (chat.shareMessage, with the workspace's browser session); else the permalink was
+     * posted. `notice`: real forwarding was tried and failed, so a link went (said once).
+     */
     'message.forward': {
       input: { teamId: string; channel: string; ts: string; to?: string; toUser?: string; comment?: string }
-      output: { channel: string; ts: string }
+      output: { channel: string; ts: string; native: boolean; notice?: string }
     }
+    /** Opens a browser to log in to the workspace, for real forwarding; the end comes as session.state. */
+    'session.login': { input: { teamId: string }; output: { browser: string } }
+    /** Stops a login under way (its browser closes). */
+    'session.cancel': { input: { teamId: string }; output: { ok: true } }
+    /** Deletes the workspace's browser session: Forward sends a link again. */
+    'session.logout': { input: { teamId: string }; output: { workspaces: Workspace[] } }
+    /** Other ways: an xoxc- token and the d cookie copied from a browser, checked, then kept. */
+    'session.paste': { input: { teamId: string; token: string; cookie: string }; output: { workspaces: Workspace[] } }
     /** The last new-activity answer of a workspace (null before the first search), and every badge. */
     'activity.get': { input: { teamId: string }; output: { activity: Activity | null; totals: Record<string, Totals> } }
     /** Read up to `ts`: in the plugin, and in Slack (conversations.mark). */
@@ -103,6 +115,8 @@ declare module 'orca' {
     'threads.changed': { teamId: string; error?: string }
     /** A native notification was clicked: go to its chat (or thread). */
     'notify.open': { target: NotifyTarget }
+    /** A forwarding login ended: `done` (the workspace list follows as ws.changed), `failed` with why, or `cancelled`. */
+    'session.state': { teamId: string; state: 'done' | 'failed' | 'cancelled'; error?: string }
   }
 }
 
@@ -120,6 +134,8 @@ export type Workspace = {
   storedIn: 'keychain' | 'storage'
   /** No desktop notifications and no status bar count for this workspace. */
   muted?: boolean
+  /** Real forwarding: 'on' a browser session is kept (in the secrets), 'expired' Slack refused it. */
+  session?: 'on' | 'expired'
 }
 
 export type ConvKind = 'channel' | 'private' | 'dm' | 'group'

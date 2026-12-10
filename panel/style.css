@@ -2744,3 +2744,94 @@ img.ws-logo {
   font-size: 12px;
   user-select: all;
 }
+
+/* ---------- real forwarding: the login ---------- */
+
+.fwd-mode {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  margin: 0 0 8px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.fwd-mode > svg {
+  width: 13px;
+  height: 13px;
+}
+
+.fwd-mode.on {
+  color: #2bac76;
+  font-weight: 600;
+}
+
+.link-btn {
+  padding: 0;
+  color: var(--mention-fg);
+  font-size: 12px;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.link-btn:hover {
+  color: var(--fg);
+}
+
+.fwd-offer {
+  margin: 0 0 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--soft);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.fwd-offer .modal-actions {
+  margin-top: 8px;
+}
+
+.banner.login {
+  align-items: center;
+  background: var(--mention);
+}
+
+.banner.login > svg {
+  color: var(--mention-fg);
+}
+
+.banner .note-line {
+  margin-top: 2px;
+  color: var(--muted);
+}
+
+.paste-help {
+  margin: 0 0 10px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.paste-help code {
+  font-size: 11px;
+}
+
+.menu .item.sub {
+  height: 26px;
+  padding-left: 32px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.menu .item:disabled {
+  opacity: 0.5;
+}
+
+.banner .banner-text {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}

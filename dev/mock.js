@@ -33,8 +33,20 @@ const teams = {
 }
 let workspaces = location.hash === '#connect' ? [] : [
   { teamId: 'T1', name: 'Acme Studio', url: 'https://acme.slack.com/', userId: 'U1', userName: 'sam', storedIn: 'keychain' },
-  { teamId: 'T2', name: 'Side Project', url: 'https://side.slack.com/', userId: 'U9', userName: 'sam', storedIn: 'keychain' }
+  { teamId: 'T2', name: 'Side Project', url: 'https://side.slack.com/', userId: 'U9', userName: 'sam', storedIn: 'keychain', session: 'on' }
 ]
+/** Real forwarding: sets a workspace's session state and tells the panel, as the worker does. */
+const setSession = (teamId, state) => {
+  workspaces = workspaces.map((w) => {
+    if (w.teamId !== teamId) return w
+    const { session, ...rest } = w
+    return state ? { ...rest, session: state } : rest
+  })
+  window.orca.__emit('ws.changed', { workspaces })
+  return workspaces
+}
+/** dev/check.mjs: the person finished logging in, in the browser. */
+window.__loginDone = (teamId) => (setSession(teamId, 'on'), window.orca.__emit('session.state', { teamId, state: 'done' }))
 /** A conversation no workspace lists (deleted, or left): Slack answers channel_not_found. */
 const gone = (channel) => {
   if (!Object.values(teams).some((t) => t.convs.some((c) => c.id === channel))) {
@@ -238,7 +250,30 @@ const answers = {
     history.D9 = []
     return { conv }
   },
-  'message.forward': (p) => ((window.__forwards = (window.__forwards || []).concat([p])), { channel: p.to ?? 'D9', ts: `${now}.777777` }),
+  'message.forward': (p) => {
+    window.__forwards = (window.__forwards || []).concat([p])
+    const on = workspaces.find((w) => w.teamId === p.teamId)?.session === 'on'
+    // window.__expireNext: Slack refuses the session once (the worker marks it expired, sends a link).
+    if (on && window.__expireNext) {
+      window.__expireNext = false
+      setSession(p.teamId, 'expired')
+      return { channel: p.to ?? 'D9', ts: `${now}.777777`, native: false, notice: 'Real forwarding needs a new login: this one went as a link. Log in again from the workspace menu.' }
+    }
+    return { channel: p.to ?? 'D9', ts: `${now}.777777`, native: on }
+  },
+  'session.login': ({ teamId }) => {
+    window.__logins = (window.__logins || []).concat([teamId])
+    if (window.__noBrowser) throw Object.assign(new Error('No Chrome, Brave, Edge, Chromium or Arc was found in Applications, so the login cannot open. Forward keeps sending a link.'), { code: 'unavailable' })
+    return { browser: 'Google Chrome' }
+  },
+  'session.cancel': ({ teamId }) => (setTimeout(() => window.orca.__emit('session.state', { teamId, state: 'cancelled' }), 50), { ok: true }),
+  'session.logout': ({ teamId }) => ({ workspaces: setSession(teamId, null) }),
+  'session.paste': ({ teamId, token, cookie }) => {
+    if (!token.startsWith('xoxc-')) throw Object.assign(new Error('The token starts with xoxc-.'), { code: 'invalid_params' })
+    if (!cookie.replace(/^d=/, '').startsWith('xoxd-')) throw Object.assign(new Error('The d cookie starts with xoxd-.'), { code: 'invalid_params' })
+    window.__pasted = { teamId, token, cookie }
+    return { workspaces: setSession(teamId, 'on') }
+  },
   // As an app made before reactions:read: the favourites keep what you typed and picked here.
   'emoji.reactions': () => ({ scope: false, counts: {}, items: 0, truncated: false }),
   'link.orca': ({ url }) => {

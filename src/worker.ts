@@ -8,10 +8,16 @@ import type { ClipFile } from './clip.ts'
 import { COPY_MAX_BYTES, COPY_MAX_MESSAGES, copyText, pickFiles, textFileName } from './copymsg.ts'
 import type { CopyPart, WantedFile } from './copymsg.ts'
 import type { Note, NotifierOptions } from './notify.ts'
+import { SESSION_GONE, browserLogin, findBrowser, pastedSession, sameAccount, sessionApi, sessionCall, shareParams } from './session.ts'
+import type { Browser, LoginOptions, Session } from './session.ts'
 
 const API = 'https://slack.com/api/'
 const LIST_KEY = 'workspaces'
 const tokenKey = (teamId: string) => `token.${teamId}`
+/** The browser session for real forwarding (src/session.ts): only ever in Orca's secrets. */
+const sessionKey = (teamId: string) => `session.${teamId}`
+/** The forwarding login waits this long for the person to log in in the browser. */
+export const LOGIN_MS = 5 * 60_000
 /** Channels and people change slowly: a panel opening inside this window reuses the last load. */
 const CACHE_MS = 5 * 60_000
 /** What the panel needs; auth.test returns the token's scopes, checked on connect. */
@@ -798,11 +804,22 @@ let pendingWrites: (() => Promise<void>) | null = null
 export async function flushWrites(): Promise<void> {
   await pendingWrites?.()
 }
+/** Forwarding logins under way (one at most): Orca stopping the worker closes their browser. */
+const logins = new Map<string, { abort: AbortController; done: Promise<void> }>()
+/** Tests: a fake browser and login, so no real browser starts. */
+type LoginKit = { find: () => Promise<Browser | null>; login: (o: LoginOptions) => Promise<Session> }
+let loginKit: LoginKit = { find: () => findBrowser(), login: browserLogin }
+export function useLogin(fake: LoginKit | null): void {
+  loginKit = fake ?? { find: () => findBrowser(), login: browserLogin }
+}
 export async function deactivate(): Promise<void> {
   stopLoop?.()
   stopLoop = null
   stopNotifier?.()
   stopNotifier = null
+  // The login's browser is closed and its temporary profile deleted before the worker goes.
+  for (const l of logins.values()) l.abort.abort()
+  await Promise.race([Promise.all([...logins.values()].map((l) => l.done)), new Promise((r) => setTimeout(r, 8000))])
   // What waits to be written goes now: the next start reads it.
   await flushWrites()
 }
@@ -844,7 +861,10 @@ export default function activate(orca: OrcaWorkerApi): void {
     loading.delete(teamId)
     // A new token (or none) is read again from where it is kept.
     tokens.delete(teamId)
+    sessions.delete(teamId)
   }
+  /** Forwarding sessions read from the secrets, per workspace (bump() forgets them). */
+  const sessions = new Map<string, Session>()
   /** People users.info found, per workspace, kept even when the team list is not cached. */
   const seen = new Map<string, Map<string, SlackUser>>()
   /** Ids Slack says do not exist: asked once per worker life, not on every poll. */
@@ -1059,6 +1079,12 @@ export default function activate(orca: OrcaWorkerApi): void {
     }
     bump(workspace.teamId)
     const before = (await list()).find((w) => w.teamId === workspace.teamId)
+    // The forwarding session stays with the same person; another person's is deleted.
+    if (before?.session && before.userId === workspace.userId) workspace.session = before.session
+    else if (before && before.userId !== workspace.userId) {
+      logins.get(workspace.teamId)?.abort.abort()
+      await orca.secrets.delete(sessionKey(workspace.teamId)).catch(() => undefined)
+    }
     if (before && before.userId !== workspace.userId) {
       // Another person on the same workspace: nothing of the first one's chats is shown.
       forget(workspace.teamId)
@@ -1101,6 +1127,8 @@ export default function activate(orca: OrcaWorkerApi): void {
     bump(teamId)
     myThreads.delete(teamId)
     threadsLoading.delete(teamId)
+    logins.get(teamId)?.abort.abort()
+    await orca.secrets.delete(sessionKey(teamId)).catch(() => undefined)
     await orca.secrets.delete(tokenKey(teamId)).catch(() => undefined)
     await orca.storage.delete(tokenKey(teamId))
     const workspaces = (await list()).filter((w) => w.teamId !== teamId)
@@ -1430,27 +1458,168 @@ export default function activate(orca: OrcaWorkerApi): void {
     return { message }
   })
 
+  // ---------- real forwarding: a browser session (src/session.ts) ----------
+
+  /** The session kept for a workspace, or null (none, or marked expired). */
+  async function sessionOf(ws: Workspace): Promise<Session | null> {
+    if (ws.session !== 'on') return null
+    const known = sessions.get(ws.teamId)
+    if (known) return known
+    const started = generation.get(ws.teamId) ?? 0
+    const raw = await orca.secrets.get(sessionKey(ws.teamId)).catch(() => null)
+    let value: Session | null = null
+    try {
+      const v = JSON.parse(String(raw ?? 'null'))
+      if (v && /^xoxc-/.test(v.token) && typeof v.cookie === 'string' && v.cookie && typeof v.ua === 'string') value = { token: v.token, cookie: v.cookie, ua: v.ua }
+    } catch {
+      value = null
+    }
+    if (value && (generation.get(ws.teamId) ?? 0) === started) sessions.set(ws.teamId, value)
+    return value
+  }
+
+  /** Sets a workspace's forwarding state in the list ('on', 'expired', or none) and tells the panels. */
+  async function setSession(teamId: string, state: Workspace['session'] | null): Promise<Workspace[]> {
+    const workspaces = (await list()).map((w) => {
+      if (w.teamId !== teamId) return w
+      const { session: _, ...rest } = w
+      return state ? { ...rest, session: state } : rest
+    })
+    await saveList(workspaces)
+    orca.panels.post('ws.changed', { workspaces })
+    return workspaces
+  }
+
+  /** auth.test with the session: true when it is this workspace's person, false when Slack does not take it (yet). */
+  async function checkSession(ws: Workspace, session: Session): Promise<boolean> {
+    const api = sessionApi(ws.url)
+    if (!api) throw fail('not_permitted', `${ws.name} has no slack.com address.`)
+    let auth: Raw
+    try {
+      auth = await sessionCall(api, session, 'auth.test', {})
+    } catch (error) {
+      if (SESSION_GONE.has(String((error as Fail).slack))) return false
+      throw error
+    }
+    sameAccount(auth, { teamId: ws.teamId, userId: ws.userId, name: ws.name })
+    return true
+  }
+
+  /** Keeps a checked session in the secrets, if the workspace is still the same person's. */
+  async function keepSession(ws: Workspace, session: Session, gen: number): Promise<Workspace[]> {
+    const now = (await list()).find((w) => w.teamId === ws.teamId)
+    if (!now || now.userId !== ws.userId || (generation.get(ws.teamId) ?? 0) !== gen) throw fail('conflict', `${ws.name} was connected again or disconnected meanwhile.`)
+    await orca.secrets.set(sessionKey(ws.teamId), JSON.stringify(session))
+    sessions.set(ws.teamId, session)
+    return setSession(ws.teamId, 'on')
+  }
+
+  /** The workspace for a session request; the session lives only in secrets, so a keychain is needed. */
+  async function sessionWorkspace(teamId: unknown): Promise<Workspace> {
+    if (!isId(teamId)) throw fail('invalid_params', 'Unknown workspace.')
+    const ws = (await list()).find((w) => w.teamId === teamId)
+    if (!ws) throw fail('not_found', 'This workspace is not connected.')
+    if (!sessionApi(ws.url)) throw fail('not_permitted', `${ws.name} has no slack.com address, so real forwarding is off.`)
+    if (!(await useKeychain())) throw fail('not_permitted', 'Orca cannot keep secrets on this computer (no system keychain), so real forwarding is off. Forward sends a link.')
+    return ws
+  }
+
+  orca.panels.handle('session.login', async ({ teamId }) => {
+    const ws = await sessionWorkspace(teamId)
+    if (logins.size) throw fail('conflict', 'A forwarding login is already open. Finish it or cancel it first.')
+    const browser = await loginKit.find()
+    if (!browser) throw fail('unavailable', 'No Chrome, Brave, Edge, Chromium or Arc was found in Applications, so the login cannot open. Forward keeps sending a link.')
+    const abort = new AbortController()
+    const gen = generation.get(ws.teamId) ?? 0
+    const done = (async () => {
+      try {
+        const session = await loginKit.login({ browser, url: ws.url, teamId: ws.teamId, timeoutMs: LOGIN_MS, signal: abort.signal, check: (s) => checkSession(ws, s) })
+        if (abort.signal.aborted) throw fail('cancelled', 'The login was cancelled.')
+        await keepSession(ws, session, gen)
+        orca.panels.post('session.state', { teamId: ws.teamId, state: 'done' })
+        orca.log(`forwarding login done for ${ws.name}`)
+      } catch (error) {
+        const e = error as Fail
+        const cancelled = e.code === 'cancelled'
+        const text = e.code === 'timeout' ? `${e.message} (5 minutes). Try again.` : e.message
+        orca.panels.post('session.state', { teamId: ws.teamId, state: cancelled ? 'cancelled' : 'failed', ...(cancelled ? {} : { error: `Login to ${ws.name}: ${text}` }) })
+        orca.log(`forwarding login for ${ws.name} ended: ${e.code ?? 'error'}`)
+      } finally {
+        logins.delete(ws.teamId)
+      }
+    })()
+    logins.set(ws.teamId, { abort, done })
+    return { browser: browser.name }
+  })
+
+  orca.panels.handle('session.cancel', async ({ teamId }) => {
+    if (!isId(teamId)) throw fail('invalid_params', 'Unknown workspace.')
+    logins.get(teamId)?.abort.abort()
+    return { ok: true as const }
+  })
+
+  orca.panels.handle('session.logout', async ({ teamId }) => {
+    if (!isId(teamId)) throw fail('invalid_params', 'Unknown workspace.')
+    logins.get(teamId)?.abort.abort()
+    sessions.delete(teamId)
+    await orca.secrets.delete(sessionKey(teamId)).catch(() => undefined)
+    if (!(await list()).some((w) => w.teamId === teamId)) throw fail('not_found', 'This workspace is not connected.')
+    return { workspaces: await setSession(teamId, null) }
+  })
+
+  /** Other ways: a session copied from a browser's developer tools, checked like a login. */
+  orca.panels.handle('session.paste', async ({ teamId, token: pasted, cookie }) => {
+    const ws = await sessionWorkspace(teamId)
+    const session = pastedSession(pasted, cookie)
+    const gen = generation.get(ws.teamId) ?? 0
+    if (!(await checkSession(ws, session))) throw fail('not_permitted', 'Slack does not take this session. Copy both again from a browser where you are logged in.')
+    return { workspaces: await keepSession(ws, session, gen) }
+  })
+
   /**
-   * Forward: Slack's public API has no "share message", so the message's permalink is posted in
-   * the other conversation, with the comment above it. Slack shows the original as a preview to
-   * everyone who can see it. A person without a DM yet gets one opened.
+   * Forward. With a session (see session.login): chat.shareMessage, as Slack's own Forward. Without
+   * one, or when Slack refuses it: the message's permalink is posted in the other conversation, with
+   * the comment above it, and Slack shows the original as a preview. A person without a DM gets one.
    */
   orca.panels.handle('message.forward', async ({ teamId, channel, ts, to, toUser, comment }) => {
     if (!isId(channel) || !isTs(ts)) throw fail('invalid_params', 'Unknown message.')
     if (!(isId(to) || isId(toUser))) throw fail('invalid_params', 'Choose where to forward it.')
     const note = typeof comment === 'string' && comment.trim() ? cleanText(comment) : ''
     const key = await token(teamId)
-    const link = String((await slack(key, 'chat.getPermalink', { channel, message_ts: ts })).permalink ?? '')
-    if (!/^https:\/\//.test(link)) throw fail('action_failed', 'Slack gave no link for this message.')
     let target = isId(to) ? to : ''
     if (!target) {
       const opened = await slack(key, 'conversations.open', { users: toUser })
       target = String(opened.channel?.id ?? '')
       if (!isId(target)) throw fail('action_failed', 'Slack did not open the conversation.')
     }
+    const ws = (await list()).find((w) => w.teamId === teamId)
+    const session = ws ? await sessionOf(ws) : null
+    const api = ws ? sessionApi(ws.url) : null
+    let notice: string | null = null
+    if (ws && session && api) {
+      try {
+        const raw = await sessionCall(api, session, 'chat.shareMessage', shareParams(channel, ts, target, note))
+        const where = isId(raw.channel) ? raw.channel : target
+        touched(teamId, where, null)
+        return { channel: where, ts: String(raw.ts || raw.message?.ts || ''), native: true }
+      } catch (error) {
+        const e = error as Fail
+        // Slack may have it already: a second, link forward could make two.
+        if (e.code === 'unavailable') throw fail('unavailable', `${e.message}. Check the chat before you forward it again.`)
+        orca.log(`chat.shareMessage refused: ${e.slack ?? e.code}`)
+        if (SESSION_GONE.has(String(e.slack))) {
+          sessions.delete(teamId)
+          await orca.secrets.delete(sessionKey(teamId)).catch(() => undefined)
+          await setSession(teamId, 'expired')
+          notice = 'Real forwarding needs a new login: this one went as a link. Log in again from the workspace menu.'
+        } else notice = `Real forwarding failed (${e.slack ?? e.code}): this one went as a link.`
+      }
+    }
+    const link = String((await slack(key, 'chat.getPermalink', { channel, message_ts: ts })).permalink ?? '')
+    if (!/^https:\/\//.test(link)) throw fail('action_failed', 'Slack gave no link for this message.')
     const raw = await slack(key, 'chat.postMessage', { channel: target, text: note ? `${note}\n${link}` : link, unfurl_links: true })
     touched(teamId, target, null)
-    return { channel: target, ts: String(raw.ts ?? '') }
+    return { channel: target, ts: String(raw.ts ?? ''), native: false, ...(notice ? { notice } : {}) }
   })
 
   // ---------- audio and link previews ----------
