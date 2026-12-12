@@ -1643,6 +1643,8 @@ test('notification lines: the app, then who and where (no leading app name twice
   const args = alerterArgs(note, null, 'slack-orca', 'Slack')
   assert.deepEqual(args.slice(0, 2), ['--title=Slack', '--message=perchè nella struttura'])
   assert.ok(args.includes('--subtitle=Pieri · #tech-brevita · Finikos'))
+  assert.ok(args.includes('--sound=default'))
+  assert.ok(alerterArgs(note, null, 'slack-orca', 'Slack', 'Pop').includes('--sound=Pop'))
 })
 
 // ---------- real forwarding (browser session) ----------

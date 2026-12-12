@@ -183,6 +183,7 @@ brew install vjeantet/tap/alerter
 The first one makes macOS ask to allow notifications from alerter: allow them. A click on a
 notification brings Orca to the front, on the right workspace and chat, scrolled to the message;
 a reply opens its thread. New messages of one chat replace the chat's earlier notification.
+Pick the sound (or none) in Orca's **Settings**, under the plugin: **Notification sound**. Without alerter the sound is the one macOS gives Orca.
 
 Without alerter (or off a Mac), Orca's own notification is shown: "Slack" as its title (after the
 plugin id Orca puts in front), who and where on the first line of the text, then the message; Orca

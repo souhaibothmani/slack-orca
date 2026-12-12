@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "slack-orca",
   "name": "Slack",
-  "version": "0.22.0",
+  "version": "0.22.1",
   "description": "Slack in the Orca sidebar: switch workspace, see channels and DMs, read, reply in threads, mention people.",
   "engines": {
     "orca": ">=1.4.274"
@@ -29,6 +29,51 @@
         "text": "",
         "tooltip": "Unread Slack DMs and mentions"
       }
+    ],
+    "settings": [
+      {
+        "key": "notificationSound",
+        "title": "Notification sound",
+        "description": "Played with each notification. Needs alerter on a Mac (see the set-up). Hear the sounds in System Settings > Sound > Alert sound.",
+        "type": "string",
+        "default": "default",
+        "enum": [
+          "default",
+          "none",
+          "Basso",
+          "Blow",
+          "Bottle",
+          "Frog",
+          "Funk",
+          "Glass",
+          "Hero",
+          "Morse",
+          "Ping",
+          "Pop",
+          "Purr",
+          "Sosumi",
+          "Submarine",
+          "Tink"
+        ],
+        "enumLabels": [
+          "Mac default",
+          "No sound",
+          "Basso",
+          "Blow",
+          "Bottle",
+          "Frog",
+          "Funk",
+          "Glass",
+          "Hero",
+          "Morse",
+          "Ping",
+          "Pop",
+          "Purr",
+          "Sosumi",
+          "Submarine",
+          "Tink"
+        ]
+      }
     ]
   },
   "capabilities": [
@@ -40,6 +85,9 @@
     },
     {
       "kind": "notifications:show"
+    },
+    {
+      "kind": "settings:own"
     }
   ]
 }
