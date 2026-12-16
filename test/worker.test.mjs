@@ -467,6 +467,24 @@ test('To read: the newest message is unread again, in the plugin and in Slack', 
   await assert.rejects(ask('conv.unread', { teamId: 'T1', channel: 'c-1' }), (e) => e.code === 'invalid_params')
 })
 
+test('To read: older unread messages stay unread (the mark never moves forward)', async () => {
+  const { ask, tick } = fakeOrca()
+  await ask('ws.connect', { token: 'xoxp-acme' })
+  slackState.matches = [{ channel: { id: 'C1' }, ts: '1.000000', user: 'U2', text: 'seen at install' }]
+  await tick()
+  slackState.matches = [
+    { channel: { id: 'C1' }, ts: '2.100000', user: 'U2', text: 'one' },
+    { channel: { id: 'C1' }, ts: '2.200000', user: 'U2', text: 'two' },
+    { channel: { id: 'C1' }, ts: '3.000003', user: 'U2', text: 'three' }
+  ]
+  await tick()
+  assert.deepEqual((await ask('activity.get', { teamId: 'T1' })).activity.convs.map((x) => [x.channel, x.count]), [['C1', 3]])
+  const marksBefore = calls.filter((c) => c.method === 'conversations.mark').length
+  await ask('conv.unread', { teamId: 'T1', channel: 'C1' })
+  assert.deepEqual((await ask('activity.get', { teamId: 'T1' })).activity.convs.map((x) => [x.channel, x.count]), [['C1', 3]])
+  assert.equal(calls.filter((c) => c.method === 'conversations.mark').length, marksBefore, 'no mark sent to Slack')
+})
+
 test('tsBefore: one microsecond earlier, across a second', () => {
   assert.equal(tsBefore('1700000000.000100'), '1700000000.000099')
   assert.equal(tsBefore('1700000000.000000'), '1699999999.999999')

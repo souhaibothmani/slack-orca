@@ -521,8 +521,11 @@ function unmarkToRead(e, channel) {
 }
 
 /** Opened again: it leaves To read by itself. */
+/** True when it was in the list (and is now taken out). */
 function clearToRead(teamId, channel) {
-  if (toReadOf(teamId).includes(channel)) void setInList(TOREAD_KEY, 'toRead', teamId, channel, false, 'To read')
+  if (!toReadOf(teamId).includes(channel)) return false
+  void setInList(TOREAD_KEY, 'toRead', teamId, channel, false, 'To read')
+  return true
 }
 
 async function readAll(part) {
@@ -681,9 +684,12 @@ function markConvRead(conv) {
   // Just marked To read: not read again until it is opened again.
   if (conv.held) return
   // A "sending" stand-in has a made-up ts: never a read mark.
+  if (document.visibilityState !== 'visible') return
+  // Seen here: out of To read, also when it has no message yet. Marked in another panel while
+  // open here: Slack has it unread again, so the read goes again even for the same message.
+  if (clearToRead(...conv.key.split(':'))) conv.marked = null
   const last = [...conv.messages].reverse().find((m) => !m.pending)
-  if (!last || document.visibilityState !== 'visible') return
-  clearToRead(...conv.key.split(':'))
+  if (!last) return
   if (conv.marked && cmpTs(last.ts, conv.marked) <= 0) return
   conv.marked = last.ts
   const [teamId, channel] = conv.key.split(':')
