@@ -2290,7 +2290,8 @@ export default function activate(orca: OrcaWorkerApi): void {
       const recent = arr((await slack(key, 'conversations.history', { channel, limit: 10 })).messages) as Raw[]
       const logic = await loadTextLogic()
       const system = (m: Raw) => (logic?.isSystem ? logic.isSystem(m) : SYSTEM_SUBTYPES.has(String(m.subtype ?? '')))
-      const latest = recent.find((m) => m.user !== selfId && !system(m))?.ts
+      // A thread reply also sent to the channel is left out too (the plugin counts it in its thread).
+      const latest = recent.find((m) => m.user !== selfId && !system(m) && !(m.thread_ts && m.thread_ts !== m.ts))?.ts
       // Nothing to leave unread (empty, or only your own messages lately).
       if (!isTs(latest)) return { ok: true as const, unread: false }
       const before = tsBefore(latest)
@@ -2324,14 +2325,12 @@ export default function activate(orca: OrcaWorkerApi): void {
         await slack(key, 'conversations.mark', { channel, ts: before })
         return { ok: true as const, unread: true }
       }
-      // Slack did not tell its mark: the plugin's own. Unknown, or already before that message:
-      // nothing changes (the plugin counts those as unread; a mark sent to Slack could hide some).
+      // Slack did not tell its mark: Slack is left as is (a mark sent blind could hide older unread
+      // ones there). Only the plugin's marks go back, when they are past that message.
       const known = marks.get(channel)?.ts
       const current = known ? maxTs(state.seen[channel], known) : state.seen[channel]
-      if (!current || cmpTs(current, latest) < 0) return { ok: true as const, unread: false }
-      await setMarks(before)
-      await slack(key, 'conversations.mark', { channel, ts: before })
-      return { ok: true as const, unread: true }
+      if (current && cmpTs(current, latest) >= 0) await setMarks(before)
+      return { ok: true as const, unread: false }
     })
   })
 

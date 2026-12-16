@@ -183,6 +183,8 @@ const answers = {
   // As the worker: the newest message is unread again, and the worker tells the panels.
   'conv.unread': (p) => {
     window.__unread = (window.__unread || []).concat([p.channel])
+    // As the worker when Slack does not tell its read mark: Slack is left as is.
+    if (p.channel === 'C1') return { ok: true, unread: false }
     const last = (history[p.channel] ?? []).at(-1)
     const a = activity[p.teamId]
     if (last && a && !a.convs.some((x) => x.channel === p.channel)) {

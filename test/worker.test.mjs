@@ -457,6 +457,7 @@ test('To read: the newest message is unread again, in the plugin and in Slack', 
   await tick()
   await ask('conv.read', { teamId: 'T1', channel: 'C1', ts: '3.000003' })
   assert.deepEqual((await ask('activity.get', { teamId: 'T1' })).activity.convs, [])
+  slackState.lastRead = { C1: '3.000003' }
   await ask('conv.unread', { teamId: 'T1', channel: 'C1' })
   assert.deepEqual((await ask('activity.get', { teamId: 'T1' })).activity.convs.map((x) => [x.channel, x.count]), [['C1', 1]])
   assert.deepEqual(calls.filter((c) => c.method === 'conversations.mark').at(-1).params, { channel: 'C1', ts: '3.000002' })
@@ -512,6 +513,7 @@ test('To read: skips your own messages and joins; only your own messages: no mar
   slackState.matches = [{ channel: { id: 'C1' }, ts: '2.500000', user: 'U2', text: 'theirs' }]
   await tick()
   await ask('conv.read', { teamId: 'T1', channel: 'C1', ts: '3.000003' })
+  slackState.lastRead = { C1: '3.000003' }
   slackState.history = [
     { ts: '3.000003', user: 'U1', text: 'mine' },
     { ts: '2.900000', user: 'U3', subtype: 'channel_join', text: 'joined' },
@@ -544,6 +546,33 @@ test("To read: Slack's own older unread mark wins; the plugin follows it", async
   assert.deepEqual(await ask('conv.unread', { teamId: 'T1', channel: 'C1' }), { ok: true, unread: true })
   assert.equal(calls.filter((c) => c.method === 'conversations.mark').length, marksBefore, 'Slack left as it is')
   assert.deepEqual((await ask('activity.get', { teamId: 'T1' })).activity.convs.map((x) => [x.channel, x.count]), [['C1', 3]])
+})
+
+test('To read: Slack does not tell its mark: only the plugin goes back, Slack is left as is', async () => {
+  const { ask, tick } = fakeOrca()
+  await ask('ws.connect', { token: 'xoxp-acme' })
+  slackState.matches = [{ channel: { id: 'C1' }, ts: '3.000003', user: 'U2', text: 'newest' }]
+  await tick()
+  await ask('conv.read', { teamId: 'T1', channel: 'C1', ts: '3.000003' })
+  const marksBefore = calls.filter((c) => c.method === 'conversations.mark').length
+  assert.deepEqual(await ask('conv.unread', { teamId: 'T1', channel: 'C1' }), { ok: true, unread: false })
+  assert.equal(calls.filter((c) => c.method === 'conversations.mark').length, marksBefore, 'no blind mark sent to Slack')
+  assert.deepEqual((await ask('activity.get', { teamId: 'T1' })).activity.convs.map((x) => [x.channel, x.count]), [['C1', 1]])
+})
+
+test('To read: a thread reply also sent to the channel is not the message left unread', async () => {
+  const { ask, tick } = fakeOrca()
+  await ask('ws.connect', { token: 'xoxp-acme' })
+  slackState.matches = [{ channel: { id: 'C1' }, ts: '2.500000', user: 'U2', text: 'theirs' }]
+  await tick()
+  await ask('conv.read', { teamId: 'T1', channel: 'C1', ts: '3.000003' })
+  slackState.lastRead = { C1: '3.000003' }
+  slackState.history = [
+    { ts: '3.000003', user: 'U2', text: 'broadcast', subtype: 'thread_broadcast', thread_ts: '1.000000' },
+    { ts: '2.500000', user: 'U2', text: 'theirs' }
+  ]
+  await ask('conv.unread', { teamId: 'T1', channel: 'C1' })
+  assert.deepEqual(calls.filter((c) => c.method === 'conversations.mark').at(-1).params, { channel: 'C1', ts: '2.499999' })
 })
 
 test('tsBefore: one microsecond earlier, across a second', () => {

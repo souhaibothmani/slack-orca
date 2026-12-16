@@ -11,7 +11,8 @@ Slack in Orca's right sidebar, as yourself. Two screens:
    - **Thread**: threads you wrote in, or that mention you, with new replies.
    - **To read**: the bookmark in an open chat (or on a row, on hover) puts it here, above
      Favourites, and makes its newest message unread again, also in Slack when the plugin knows
-     where you had read up to (it never hides older unread messages). It leaves by itself the
+     where you had read up to (it never hides older unread messages: if Slack had you read up to an
+     earlier message, they stay unread from there). It leaves by itself the
      next time you open it; the bookmark on its row takes it out too.
    - **Favourites**: the star on a channel or DM (on hover) moves it here, on top, as Slack's
      starred section. Kept in the plugin's storage, per workspace.
