@@ -180,6 +180,17 @@ const answers = {
     if (activity.T1) activity.T1.convs = activity.T1.convs.filter((x) => x.channel !== p.channel)
     return { ok: true }
   },
+  // As the worker: the newest message is unread again, and the worker tells the panels.
+  'conv.unread': (p) => {
+    window.__unread = (window.__unread || []).concat([p.channel])
+    const last = (history[p.channel] ?? []).at(-1)
+    const a = activity[p.teamId]
+    if (last && a && !a.convs.some((x) => x.channel === p.channel)) {
+      a.convs = [...a.convs, { channel: p.channel, threadTs: null, count: 1, mention: false, latestTs: last.ts, preview: { user: last.user, botName: null, text: last.text } }]
+      setTimeout(() => window.orca.__emit('activity.changed', { activity: { ...a }, totals }), 0)
+    }
+    return { ok: true }
+  },
   'thread.read': () => ({ ok: true }),
   'ws.mute': ({ teamId, muted }) => {
     workspaces = workspaces.map((w) => (w.teamId === teamId ? { ...w, muted } : w))

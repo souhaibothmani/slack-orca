@@ -2,7 +2,7 @@
 // node --experimental-strip-types --test test/
 import assert from 'node:assert/strict'
 import { beforeEach, test } from 'node:test'
-import activate, { publicHttps, OPTIONAL_SCOPES, SCOPES, STATE_VERSION, baseline, compute, deactivate, emptyState, fitPage, flushWrites, loadTextLogic, mergeReplies, pruneMarks, sameItems, noteOf, readable, sinceDay, toHit, useClipboard, useLogin, useNotifyOptions } from '../src/worker.ts'
+import activate, { publicHttps, OPTIONAL_SCOPES, SCOPES, STATE_VERSION, baseline, compute, deactivate, emptyState, fitPage, flushWrites, loadTextLogic, mergeReplies, pruneMarks, sameItems, noteOf, readable, sinceDay, toHit, tsBefore, useClipboard, useLogin, useNotifyOptions } from '../src/worker.ts'
 
 const ALL_SCOPES = SCOPES.join(',')
 let calls
@@ -447,6 +447,31 @@ test('activity loop: searches, finds what is new, notifies mentions, badges per 
   await ask('conv.read', { teamId: 'T1', channel: 'C1', ts: '200.000001' })
   assert.deepEqual((await ask('activity.get', { teamId: 'T1' })).activity.convs, [])
   assert.deepEqual(calls.filter((c) => c.method === 'conversations.mark').at(-1).params, { channel: 'C1', ts: '200.000001' })
+})
+
+test('To read: the newest message is unread again, in the plugin and in Slack', async () => {
+  const { ask, tick } = fakeOrca()
+  await ask('ws.connect', { token: 'xoxp-acme' })
+  slackState.matches = [{ channel: { id: 'C1' }, ts: '3.000003', user: 'U2', text: 'newest' }]
+  await tick()
+  await ask('conv.read', { teamId: 'T1', channel: 'C1', ts: '3.000003' })
+  assert.deepEqual((await ask('activity.get', { teamId: 'T1' })).activity.convs, [])
+  await ask('conv.unread', { teamId: 'T1', channel: 'C1' })
+  assert.deepEqual((await ask('activity.get', { teamId: 'T1' })).activity.convs.map((x) => [x.channel, x.count]), [['C1', 1]])
+  assert.deepEqual(calls.filter((c) => c.method === 'conversations.mark').at(-1).params, { channel: 'C1', ts: '3.000002' })
+  // The next search keeps it unread; reading it again clears it.
+  await tick()
+  assert.equal((await ask('activity.get', { teamId: 'T1' })).activity.convs.length, 1)
+  await ask('conv.read', { teamId: 'T1', channel: 'C1', ts: '3.000003' })
+  assert.deepEqual((await ask('activity.get', { teamId: 'T1' })).activity.convs, [])
+  await assert.rejects(ask('conv.unread', { teamId: 'T1', channel: 'c-1' }), (e) => e.code === 'invalid_params')
+})
+
+test('tsBefore: one microsecond earlier, across a second', () => {
+  assert.equal(tsBefore('1700000000.000100'), '1700000000.000099')
+  assert.equal(tsBefore('1700000000.000000'), '1699999999.999999')
+  assert.equal(tsBefore('5.1'), '5.099999')
+  assert.equal(tsBefore('0.000000'), '0.000000')
 })
 
 test('activity loop: falls back to "* after:" when a date-only query finds nothing', async () => {

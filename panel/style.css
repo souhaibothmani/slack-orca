@@ -1501,6 +1501,11 @@ button.reaction:hover {
   fill: currentColor;
 }
 
+/* The bookmark of a To read row: it takes the row out of To read. */
+.star.mark.on {
+  color: var(--primary);
+}
+
 
 .section.with-action {
   display: flex;
@@ -2310,6 +2315,39 @@ img.ws-logo {
 
 .row-wrap.can-mute .row {
   padding-right: 50px;
+}
+
+/* "Mark to read" on hover: left of the bell (channels) or of the star (DMs). A To read row keeps
+   the same room, so its badge lines up with the others. */
+.row-wrap .row {
+  padding-right: 50px;
+}
+
+.row-wrap.can-mute .row {
+  padding-right: 72px;
+}
+
+.mark-btn {
+  position: absolute;
+  right: 28px;
+  display: inline-flex;
+  padding: 2px;
+  color: var(--muted);
+  opacity: 0;
+}
+
+.row-wrap.can-mute .mark-btn {
+  right: 50px;
+}
+
+.row-wrap:hover .mark-btn,
+.mark-btn:focus-visible {
+  opacity: 1;
+}
+
+.mark-btn svg {
+  width: 14px;
+  height: 14px;
 }
 
 .mute-btn {

@@ -116,6 +116,43 @@ if (await page.isVisible('.row >> text=general')) fail('folded Channels still sh
 await page.click('.section.fold >> text=Channels')
 if (!(await page.isVisible('.row >> text=general'))) fail('Channels did not open again')
 
+// To read: marked from inside a chat, it goes back to the list, on top, unread again (also in
+// Slack), and leaves Favourites; it stays after a reload, and opening it takes it out.
+await page.click('.row >> text=leadership')
+await page.waitForSelector('.head .title >> text=leadership')
+await page.waitForTimeout(300)
+const markReads = (await get('__read')).filter((c) => c === 'G1').length
+await page.click('[aria-label="Mark to read"]')
+await page.waitForSelector('.section.fold >> text=To read')
+await page.waitForTimeout(400)
+const toReadRows = await page.locator('.section.fold:has-text("To read") + .row-wrap .name').allTextContents()
+if (toReadRows.join('|') !== 'leadership') fail('To read rows: ' + JSON.stringify(toReadRows))
+if (!(await get('__unread')).includes('G1')) fail('Mark to read did not ask Slack for unread')
+if ((await get('__read')).filter((c) => c === 'G1').length !== markReads) fail('Mark to read was read again at once')
+if ((await page.locator('.row >> text=leadership').count()) !== 1) fail('a To read chat is listed twice')
+if (!(await page.isVisible('.row-wrap.to-read .row.unread .badge'))) fail('a To read chat is not bold with its badge')
+await snap('1d-to-read')
+await page.reload()
+await page.waitForSelector('.section.fold >> text=To read')
+await page.click('.row-wrap.to-read .row >> text=leadership')
+await page.waitForSelector('.head .title >> text=leadership')
+await page.waitForTimeout(400)
+await back()
+await page.waitForSelector('.section.fold >> text=Favourites')
+if (await page.isVisible('.section.fold >> text=To read')) fail('opening a To read chat did not take it out')
+if ((await page.locator('.section.fold:has-text("Favourites") + .row-wrap .name').allTextContents())[0] !== 'leadership') fail('a favourite did not come back to Favourites')
+// From the list: the bookmark on hover marks it without opening it; the one on a To read row takes it out.
+await page.hover('.row >> text=general')
+await page.click('[aria-label="Mark to read general"]')
+await page.waitForSelector('.section.fold >> text=To read')
+await page.waitForTimeout(200)
+if (await page.isVisible('[aria-label="Message"]')) fail('Mark to read from the list opened the chat')
+if (!(await get('__unread')).includes('C1')) fail('Mark to read from the list did not ask Slack for unread')
+await page.click('[aria-label="Remove from To read general"]')
+await page.waitForTimeout(200)
+if (await page.isVisible('.section.fold >> text=To read')) fail('the bookmark did not take the chat out of To read')
+if (!(await page.isVisible('.section.fold:has-text("Channels") ~ .row-wrap .name >> text=general'))) fail('general did not go back to Channels')
+
 // Search: conversations, and people without a DM ("write to someone").
 await page.fill('[aria-label="Search"]', 'rob')
 await page.waitForTimeout(100)
@@ -903,6 +940,8 @@ await page.waitForSelector('.head >> text=Thread')
 await page.waitForSelector('.msg.found >> text=Fine for me')
 
 // 70 GIFs on one screen (more than the 60-picture cache): the asks stop, they never loop.
+// Counted from here: the To read check opened leadership before.
+await page.evaluate(() => (window.__imageAsks = 0))
 await page.evaluate(() => window.orca.__emit('notify.open', { target: { teamId: 'T1', channel: 'G1', ts: null, threadTs: null } }))
 await page.waitForSelector('.gif >> text=gif 69', { state: 'attached' }).catch(() => page.waitForSelector('.msg >> text=gif 69'))
 await page.waitForTimeout(1500)

@@ -379,6 +379,15 @@ export function cmpTs(a: string, b: string): number {
 }
 const maxTs = (a: string | undefined, b: string): string => (!a || cmpTs(b, a) > 0 ? b : a)
 
+/** The Slack time just before `ts` (one microsecond less): a read mark there leaves `ts` unread. */
+export function tsBefore(ts: string): string {
+  const [sec, frac = ''] = ts.split('.')
+  // Seconds of today times a million stay well under 2^53: exact as a number.
+  const micro = Number(sec) * 1_000_000 + Number(frac.padEnd(6, '0').slice(0, 6)) - 1
+  if (!(micro >= 0)) return '0.000000'
+  return `${Math.floor(micro / 1_000_000)}.${String(micro % 1_000_000).padStart(6, '0')}`
+}
+
 export type Hit = {
   channel: string
   ts: string
@@ -2229,8 +2238,23 @@ export default function activate(orca: OrcaWorkerApi): void {
     return { activity: activities.get(teamId) ?? null, totals: totals() }
   })
 
+  /** Read and unread marks of one conversation, one after the other: the last one asked wins in Slack too. */
+  const markQueues = new Map<string, Promise<unknown>>()
+  function inMarkQueue<T>(teamId: string, channel: string, work: () => Promise<T>): Promise<T> {
+    const id = `${teamId}:${channel}`
+    const run = (markQueues.get(id) ?? Promise.resolve()).catch(() => undefined).then(work)
+    const tail = run.catch(() => undefined)
+    markQueues.set(id, tail)
+    void tail.then(() => markQueues.get(id) === tail && markQueues.delete(id))
+    return run
+  }
+
   orca.panels.handle('conv.read', async ({ teamId, channel, ts }) => {
     if (!isId(channel) || !isTs(ts)) throw fail('invalid_params', 'Unknown conversation.')
+    return inMarkQueue(teamId, channel, () => markRead(teamId, channel, ts))
+  })
+
+  async function markRead(teamId: string, channel: string, ts: string): Promise<{ ok: true }> {
     const key = await token(teamId)
     const state = await getState(teamId)
     state.seen[channel] = maxTs(state.seen[channel], ts)
@@ -2246,6 +2270,30 @@ export default function activate(orca: OrcaWorkerApi): void {
       orca.log(`conversations.mark ${channel}: ${(error as Error).message}`)
     }
     return { ok: true as const }
+  }
+
+  /**
+   * "To read": the newest message becomes unread again, in the plugin and in Slack, as Slack's own
+   * "Mark unread" on it. The plugin's read marks go back too (they only grow elsewhere).
+   */
+  orca.panels.handle('conv.unread', async ({ teamId, channel }) => {
+    if (!isId(channel)) throw fail('invalid_params', 'Unknown conversation.')
+    return inMarkQueue(teamId, channel, async () => {
+      const key = await token(teamId)
+      const latest = arr((await slack(key, 'conversations.history', { channel, limit: 1 })).messages)[0]?.ts
+      // An empty conversation has nothing to leave unread.
+      if (!isTs(latest)) return { ok: true as const }
+      const before = tsBefore(latest)
+      const state = await getState(teamId)
+      state.seen[channel] = before
+      saveState(teamId)
+      const marks = slackRead.get(teamId) ?? new Map<string, { ts: string; at: number }>()
+      slackRead.set(teamId, marks)
+      marks.set(channel, { ts: before, at: Date.now() })
+      await publish(teamId, activities.get(teamId)?.error ?? null)
+      await slack(key, 'conversations.mark', { channel, ts: before })
+      return { ok: true as const }
+    })
   })
 
   /**

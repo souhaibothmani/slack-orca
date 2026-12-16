@@ -118,6 +118,7 @@ const ICONS = {
   strike: '<path d="M16 4H9a3 3 0 0 0-2.83 4"/><path d="M14 12a4 4 0 0 1 0 8H6"/><line x1="4" x2="20" y1="12" y2="12"/>',
   code: '<polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/>',
   link: '<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>',
+  bookmark: '<path d="m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16z"/>',
   star: '<path d="M11.525 2.295a.53.53 0 0 1 .95 0l2.31 4.679a2.123 2.123 0 0 0 1.595 1.16l5.166.756a.53.53 0 0 1 .294.904l-3.736 3.638a2.123 2.123 0 0 0-.611 1.878l.882 5.14a.53.53 0 0 1-.771.56l-4.618-2.428a2.122 2.122 0 0 0-1.973 0L6.396 21.01a.53.53 0 0 1-.77-.56l.881-5.139a2.122 2.122 0 0 0-.611-1.879L2.16 9.795a.53.53 0 0 1 .294-.906l5.165-.755a2.122 2.122 0 0 0 1.597-1.16z"/>',
   checks: '<path d="M18 6 7 17l-5-5"/><path d="m22 10-7.5 7.5L13 16"/>',
   copy: '<rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/>',
@@ -300,6 +301,8 @@ const S = {
   thumbs: new Map(),
   /** Favourite conversations per workspace: teamId -> [channel ids], in the plugin's storage. */
   favorites: {},
+  /** "To read" conversations per workspace: teamId -> [channel ids], in the plugin's storage. */
+  toRead: {},
   /** Profile pictures: "teamId:userId" -> data: URL, from the worker's cache. */
   avatars: new Map(),
   /** The members screen: { key, ids, more, loaded }; the full-screen image: { full, thumb, name, url }. */
@@ -315,6 +318,7 @@ const S = {
 }
 
 const FAV_KEY = 'favorites'
+const TOREAD_KEY = 'toRead'
 const EMOJI_KEY = 'emoji.usage'
 
 // ---------- the emoji you use most ----------
@@ -420,13 +424,16 @@ function emojiGrid(query, names, pick, extra = {}) {
   )
 }
 
-async function loadFavorites() {
+/** Favourites (FAV_KEY → S.favorites) or To read (TOREAD_KEY → S.toRead), as stored. */
+async function loadList(key, field) {
   try {
-    const saved = await orca.storage.get(FAV_KEY)
-    if (saved && typeof saved === 'object' && !Array.isArray(saved)) S.favorites = saved
+    const saved = await orca.storage.get(key)
+    if (saved && typeof saved === 'object' && !Array.isArray(saved)) S[field] = saved
   } catch {}
   render()
 }
+const loadFavorites = () => loadList(FAV_KEY, 'favorites')
+const loadToRead = () => loadList(TOREAD_KEY, 'toRead')
 
 /** Muted channels of a workspace: the worker keeps them (it leaves them out of New and the badges). */
 const mutedOf = (teamId) => new Set(S.activity.get(teamId)?.muted ?? [])
@@ -451,37 +458,71 @@ async function toggleMute(e, channel) {
   render()
 }
 
-const favoritesOf = (teamId) => (Array.isArray(S.favorites[teamId]) ? S.favorites[teamId] : [])
+const listOf = (field, teamId) => (Array.isArray(S[field][teamId]) ? S[field][teamId] : [])
+const favoritesOf = (teamId) => listOf('favorites', teamId)
+const toReadOf = (teamId) => listOf('toRead', teamId)
 
-/** Favourite writes go one after the other: two quick stars never read the same stored value. */
-let favWrites = Promise.resolve()
+/** Favourite and To read writes go one after the other: two quick clicks never read the same stored value. */
+let listWrites = Promise.resolve()
+
+/** `on`: true adds, false removes; a function decides when the write's turn comes. */
+function setInList(key, field, teamId, channel, on, label) {
+  // An unexpected error never stops the writes after it.
+  listWrites = listWrites.then(() => writeList(key, field, teamId, channel, typeof on === 'function' ? on() : on, label)).catch(() => undefined)
+  return listWrites
+}
+
+async function writeList(key, field, teamId, channel, on, label) {
+  const set = (all) => {
+    const list = Array.isArray(all[teamId]) ? all[teamId] : []
+    const rest = list.filter((id) => id !== channel)
+    return { ...all, [teamId]: on ? [...rest, channel] : rest }
+  }
+  S[field] = set(S[field])
+  render()
+  try {
+    // Another panel may have changed them meanwhile: apply this one change to what is stored now.
+    const stored = await orca.storage.get(key)
+    S[field] = set(stored && typeof stored === 'object' && !Array.isArray(stored) ? stored : {})
+    render()
+    await orca.storage.set(key, S[field])
+  } catch (error) {
+    S.error = `${label} not saved: ${error?.message ?? error}`
+    render()
+  }
+}
 
 function toggleFavorite(e, channel) {
   e.stopPropagation()
   const teamId = S.nav.team
-  // An unexpected error never stops the writes after it.
-  favWrites = favWrites.then(() => writeFavorite(teamId, channel)).catch(() => undefined)
-  return favWrites
+  return setInList(FAV_KEY, 'favorites', teamId, channel, () => !favoritesOf(teamId).includes(channel), 'Favourites')
 }
 
-async function writeFavorite(teamId, channel) {
-  const was = favoritesOf(teamId).includes(channel)
-  const flip = (all) => {
-    const list = Array.isArray(all[teamId]) ? all[teamId] : []
-    return { ...all, [teamId]: was ? list.filter((id) => id !== channel) : [...list.filter((id) => id !== channel), channel] }
-  }
-  S.favorites = flip(S.favorites)
-  render()
+/**
+ * "To read": the conversation goes on top of the list and its newest message is unread again, also
+ * in Slack. From inside it, the panel goes back to the list, so it is not read again at once.
+ */
+async function markToRead(channel) {
+  const teamId = S.nav.team
+  if (S.conv?.key === `${teamId}:${channel}`) S.conv.held = true
+  if (S.nav.screen === 'conv' && S.nav.channel === channel) go({ screen: 'home', team: teamId })
+  void setInList(TOREAD_KEY, 'toRead', teamId, channel, true, 'To read')
   try {
-    // Another panel may have changed them meanwhile: apply this one change to what is stored now.
-    const stored = await orca.storage.get(FAV_KEY)
-    S.favorites = flip(stored && typeof stored === 'object' && !Array.isArray(stored) ? stored : {})
-    render()
-    await orca.storage.set(FAV_KEY, S.favorites)
+    await request('conv.unread', { teamId, channel })
   } catch (error) {
-    S.error = `Favourites not saved: ${error?.message ?? error}`
+    S.error = `Not marked unread in Slack: ${error?.message ?? error}`
     render()
   }
+}
+
+function unmarkToRead(e, channel) {
+  e.stopPropagation()
+  return setInList(TOREAD_KEY, 'toRead', S.nav.team, channel, false, 'To read')
+}
+
+/** Opened again: it leaves To read by itself. */
+function clearToRead(teamId, channel) {
+  if (toReadOf(teamId).includes(channel)) void setInList(TOREAD_KEY, 'toRead', teamId, channel, false, 'To read')
 }
 
 async function readAll(part) {
@@ -637,9 +678,12 @@ function othersUnread() {
 
 /** Read in the plugin and in Slack, once per newer message, only while someone can see it. */
 function markConvRead(conv) {
+  // Just marked To read: not read again until it is opened again.
+  if (conv.held) return
   // A "sending" stand-in has a made-up ts: never a read mark.
   const last = [...conv.messages].reverse().find((m) => !m.pending)
   if (!last || document.visibilityState !== 'visible') return
+  clearToRead(...conv.key.split(':'))
   if (conv.marked && cmpTs(last.ts, conv.marked) <= 0) return
   conv.marked = last.ts
   const [teamId, channel] = conv.key.split(':')
@@ -812,6 +856,7 @@ async function openConv(channel) {
   // Opening it again reads it again (an earlier mark may not have reached Slack), and the
   // "New messages" line is drawn again from where you had read.
   else {
+    S.conv.held = false
     S.conv.marked = null
     S.conv.fetched = false
     S.conv.newFrom = null
@@ -3245,14 +3290,15 @@ async function toggleWsMute(teamId) {
   }
 }
 
-function convRow(c, title, unread) {
+/** `toRead`: a row of the To read section; its bookmark takes it out. */
+function convRow(c, title, unread, toRead = false) {
   const fav = favoritesOf(S.nav.team).includes(c.id)
   const channel = c.kind === 'channel' || c.kind === 'private'
   const muted = channel && mutedOf(S.nav.team).has(c.id)
-  // Sibling buttons, the chat, the bell and the star: each one reachable and pressable on its own.
+  // Sibling buttons, the chat, the bell, the bookmark and the star: each one reachable and pressable on its own.
   return h(
     'div',
-    { class: `row-wrap${unread ? ' unread' : ''}${muted ? ' muted' : ''}${channel ? ' can-mute' : ''}` },
+    { class: `row-wrap${unread ? ' unread' : ''}${muted ? ' muted' : ''}${channel ? ' can-mute' : ''}${toRead ? ' to-read' : ''}` },
     h(
       'button',
       { class: `row${c.kind === 'dm' || c.kind === 'group' ? ' dm' : ''}${unread ? ' unread' : ''}`, key: `c-${c.id}`, onclick: () => openConv(c.id) },
@@ -3268,11 +3314,21 @@ function convRow(c, title, unread) {
           icon(muted ? 'bell' : 'mute')
         )
       : null,
-    h(
-      'button',
-      { class: `star${fav ? ' on' : ''}`, key: `star-${c.id}`, title: fav ? 'Remove from favourites' : 'Add to favourites', 'aria-label': `${fav ? 'Remove from favourites' : 'Add to favourites'} ${title}`, onclick: (e) => toggleFavorite(e, c.id) },
-      icon('star')
-    )
+    // A To read row has its bookmark where the star is; the others offer it on hover.
+    toRead
+      ? null
+      : h(
+          'button',
+          { class: 'mark-btn', key: `tomark-${c.id}`, 'aria-label': `Mark to read ${title}`, 'data-tip': 'Mark to read', onclick: (e) => (e.stopPropagation(), markToRead(c.id)) },
+          icon('bookmark')
+        ),
+    toRead
+      ? h('button', { class: 'star mark on', key: `mark-${c.id}`, title: 'Remove from To read', 'aria-label': `Remove from To read ${title}`, onclick: (e) => unmarkToRead(e, c.id) }, icon('bookmark'))
+      : h(
+          'button',
+          { class: `star${fav ? ' on' : ''}`, key: `star-${c.id}`, title: fav ? 'Remove from favourites' : 'Add to favourites', 'aria-label': `${fav ? 'Remove from favourites' : 'Add to favourites'} ${title}`, onclick: (e) => toggleFavorite(e, c.id) },
+          icon('star')
+        )
   )
 }
 
@@ -3470,9 +3526,16 @@ function homeScreen() {
     )
   if (fresh.length) body.push(foldHead('new', 'New', fresh.length, 'convs', true), isFolded('new') ? null : fresh.map(activityRow))
   if (a?.threads.length) body.push(foldHead('thread', 'Thread', a.threads.length, 'threads', false), isFolded('thread') ? null : a.threads.map(activityRow))
+  // To read comes first; its conversations leave every other section until they are opened.
+  const marked = new Set(toReadOf(S.nav.team))
+  const toRead = [...channels, ...dms].filter((x) => marked.has(x.conv.id))
+  if (toRead.length) {
+    body.push(sectionHead('toread', 'To read', 'bookmark', 0))
+    if (!S.folded.toread) body.push(toRead.map((x) => convRow(x.conv, x.title, unread.get(x.conv.id), true)))
+  }
   // Favourites leave their own section and stay on top, as Slack's starred ones.
-  const favs = new Set(favoritesOf(S.nav.team))
-  const starred = [...channels, ...dms].filter((x) => favs.has(x.conv.id))
+  const favs = new Set([...favoritesOf(S.nav.team), ...marked])
+  const starred = [...channels, ...dms].filter((x) => favs.has(x.conv.id) && !marked.has(x.conv.id))
   if (starred.length) {
     body.push(sectionHead('favs', 'Favourites', 'star', 0))
     if (!S.folded.favs) body.push(starred.map((x) => convRow(x.conv, x.title, unread.get(x.conv.id))))
@@ -3972,6 +4035,7 @@ function convScreen() {
     h('span', { class: 'title' }, title),
     h('div', { class: 'spacer' }),
     iconButton('refresh', 'Refresh', () => refreshConv(), { disabled: busy(), spin: busy() }),
+    c ? iconButton('bookmark', 'Mark to read', () => markToRead(c.id)) : null,
     c && c.kind !== 'dm' ? iconButton('users', 'Members', openMembers) : null,
     iconButton('external', 'Open in Slack', () => open(archiveUrl(ws()?.url, S.nav.channel)))
   ]
@@ -4434,12 +4498,14 @@ void started.then(() => {
   void openPending()
 })
 void loadFavorites()
+void loadToRead()
 void loadOffered().then(() => render())
 void loadEmojiUsage().then(() => render())
-// Favourites or emoji counts changed in another panel.
+// Favourites, To read or emoji counts changed in another panel.
 try {
   orca.storage.onDidChange?.(({ key }) => {
     if (key === FAV_KEY) void loadFavorites()
+    if (key === TOREAD_KEY) void loadToRead()
     if (key === OFFER_KEY) void loadOffered().then(() => render())
     if (key === EMOJI_KEY) void loadEmojiUsage().then(() => render())
   })

@@ -9,6 +9,9 @@ Slack in Orca's right sidebar, as yourself. Two screens:
    - **New**: conversations with unread messages, newest first, with who wrote what. Red badge =
      a DM, a group DM, or a mention of you (`@you`, `@here`, `@channel`).
    - **Thread**: threads you wrote in, or that mention you, with new replies.
+   - **To read**: the bookmark in an open chat (or on a row, on hover) puts it here, above
+     Favourites, and makes its newest message unread again, also in Slack. It leaves by itself the
+     next time you open it; the bookmark on its row takes it out too.
    - **Favourites**: the star on a channel or DM (on hover) moves it here, on top, as Slack's
      starred section. Kept in the plugin's storage, per workspace.
    - **Channels** and **Direct messages**, folding like Slack's sections; unread ones in bold.
