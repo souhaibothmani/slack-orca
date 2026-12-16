@@ -520,8 +520,7 @@ function unmarkToRead(e, channel) {
   return setInList(TOREAD_KEY, 'toRead', S.nav.team, channel, false, 'To read')
 }
 
-/** Opened again: it leaves To read by itself. */
-/** True when it was in the list (and is now taken out). */
+/** Opened again: it leaves To read by itself. True when it was in the list (and is now taken out). */
 function clearToRead(teamId, channel) {
   if (!toReadOf(teamId).includes(channel)) return false
   void setInList(TOREAD_KEY, 'toRead', teamId, channel, false, 'To read')
@@ -683,11 +682,11 @@ function othersUnread() {
 function markConvRead(conv) {
   // Just marked To read: not read again until it is opened again.
   if (conv.held) return
-  // A "sending" stand-in has a made-up ts: never a read mark.
   if (document.visibilityState !== 'visible') return
   // Seen here: out of To read, also when it has no message yet. Marked in another panel while
   // open here: Slack has it unread again, so the read goes again even for the same message.
   if (clearToRead(...conv.key.split(':'))) conv.marked = null
+  // A "sending" stand-in has a made-up ts: never a read mark.
   const last = [...conv.messages].reverse().find((m) => !m.pending)
   if (!last) return
   if (conv.marked && cmpTs(last.ts, conv.marked) <= 0) return
@@ -3532,7 +3531,7 @@ function homeScreen() {
     )
   if (fresh.length) body.push(foldHead('new', 'New', fresh.length, 'convs', true), isFolded('new') ? null : fresh.map(activityRow))
   if (a?.threads.length) body.push(foldHead('thread', 'Thread', a.threads.length, 'threads', false), isFolded('thread') ? null : a.threads.map(activityRow))
-  // To read comes first; its conversations leave every other section until they are opened.
+  // To read sits above Favourites; its conversations leave Favourites, Channels and DMs until opened.
   const marked = new Set(toReadOf(S.nav.team))
   const toRead = [...channels, ...dms].filter((x) => marked.has(x.conv.id))
   if (toRead.length) {

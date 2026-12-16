@@ -81,6 +81,7 @@ function fakeSlack() {
     if (method === 'conversations.history') {
       if (params.channel === 'CRATE') return new Response('', { status: 429, headers: { 'Retry-After': '7' } })
       if (params.channel === 'CSCOPE') return json({ ok: false, error: 'missing_scope', needed: 'groups:history' })
+      if (slackState.history) return json({ ok: true, has_more: false, messages: slackState.history })
       return json({
         ok: true,
         has_more: true,
@@ -483,6 +484,45 @@ test('To read: older unread messages stay unread (the mark never moves forward)'
   await ask('conv.unread', { teamId: 'T1', channel: 'C1' })
   assert.deepEqual((await ask('activity.get', { teamId: 'T1' })).activity.convs.map((x) => [x.channel, x.count]), [['C1', 3]])
   assert.equal(calls.filter((c) => c.method === 'conversations.mark').length, marksBefore, 'no mark sent to Slack')
+})
+
+test('To read: no known read mark leaves both marks alone', async () => {
+  const { ask, tick } = fakeOrca()
+  await ask('ws.connect', { token: 'xoxp-acme' })
+  // Only C2 is in the first look: C1 gets no plugin mark, and Slack gives no last_read.
+  slackState.matches = [{ channel: { id: 'C2' }, ts: '1.000000', user: 'U2', text: 'other channel' }]
+  await tick()
+  slackState.matches = [
+    { channel: { id: 'C1' }, ts: '2.100000', user: 'U2', text: 'one' },
+    { channel: { id: 'C1' }, ts: '2.200000', user: 'U2', text: 'two' },
+    { channel: { id: 'C1' }, ts: '3.000003', user: 'U2', text: 'three' }
+  ]
+  await tick()
+  const count = async () => (await ask('activity.get', { teamId: 'T1' })).activity.convs.filter((x) => x.channel === 'C1').map((x) => x.count)
+  assert.deepEqual(await count(), [3])
+  const marksBefore = calls.filter((c) => c.method === 'conversations.mark').length
+  await ask('conv.unread', { teamId: 'T1', channel: 'C1' })
+  assert.deepEqual(await count(), [3])
+  assert.equal(calls.filter((c) => c.method === 'conversations.mark').length, marksBefore, 'no mark sent to Slack')
+})
+
+test('To read: skips your own messages and joins; only your own messages: no mark', async () => {
+  const { ask, tick } = fakeOrca()
+  await ask('ws.connect', { token: 'xoxp-acme' })
+  slackState.matches = [{ channel: { id: 'C1' }, ts: '2.500000', user: 'U2', text: 'theirs' }]
+  await tick()
+  await ask('conv.read', { teamId: 'T1', channel: 'C1', ts: '3.000003' })
+  slackState.history = [
+    { ts: '3.000003', user: 'U1', text: 'mine' },
+    { ts: '2.900000', user: 'U3', subtype: 'channel_join', text: 'joined' },
+    { ts: '2.500000', user: 'U2', text: 'theirs' }
+  ]
+  await ask('conv.unread', { teamId: 'T1', channel: 'C1' })
+  assert.deepEqual(calls.filter((c) => c.method === 'conversations.mark').at(-1).params, { channel: 'C1', ts: '2.499999' })
+  const marksBefore = calls.filter((c) => c.method === 'conversations.mark').length
+  slackState.history = [{ ts: '4.000000', user: 'U1', text: 'mine again' }]
+  await ask('conv.unread', { teamId: 'T1', channel: 'C1' })
+  assert.equal(calls.filter((c) => c.method === 'conversations.mark').length, marksBefore, 'nothing to leave unread')
 })
 
 test('tsBefore: one microsecond earlier, across a second', () => {

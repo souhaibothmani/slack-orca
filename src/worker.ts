@@ -379,7 +379,8 @@ export function cmpTs(a: string, b: string): number {
 }
 const maxTs = (a: string | undefined, b: string): string => (!a || cmpTs(b, a) > 0 ? b : a)
 
-/** Messages Slack's apps show as a line, not counted as unread (as the panel's SYSTEM list). */
+/** Messages Slack's apps show as a line, not counted as unread: the panel's isSystem, this list
+ *  only when panel/logic.js cannot load. */
 const SYSTEM_SUBTYPES = new Set(['channel_join', 'channel_leave', 'channel_topic', 'channel_purpose', 'channel_name', 'group_join', 'group_leave', 'group_topic', 'group_purpose', 'channel_archive', 'pinned_item'])
 
 /** The Slack time just before `ts` (one microsecond less): a read mark there leaves `ts` unread. */
@@ -604,6 +605,7 @@ export type TextLogic = {
   indexTeam(team: { users: SlackUser[]; convs: Conv[]; selfId: string }): unknown
   parse(text: string, ctx: unknown): { t: string; v?: string; lines?: unknown[][] }[]
   plain(nodes: unknown[]): string
+  isSystem?(m: { subtype?: string | null }): boolean
 }
 
 let logicLoad: Promise<TextLogic | null> | null = null
@@ -2286,12 +2288,16 @@ export default function activate(orca: OrcaWorkerApi): void {
       const selfId = selfOf(teamId, await list())
       // The newest message someone else wrote: the plugin counts neither your own nor joins and topics.
       const recent = arr((await slack(key, 'conversations.history', { channel, limit: 10 })).messages) as Raw[]
-      const latest = recent.find((m) => m.user !== selfId && !SYSTEM_SUBTYPES.has(String(m.subtype ?? '')))?.ts
+      const logic = await loadTextLogic()
+      const system = (m: Raw) => (logic?.isSystem ? logic.isSystem(m) : SYSTEM_SUBTYPES.has(String(m.subtype ?? '')))
+      const latest = recent.find((m) => m.user !== selfId && !system(m))?.ts
       // Nothing to leave unread (empty, or only your own messages lately).
       if (!isTs(latest)) return { ok: true as const }
       // The mark only goes back: already before that message, the older unread ones stay unread too.
+      // No known mark (none yet, or Slack did not answer): the plugin already counts every message
+      // as unread, and a mark sent to Slack could hide older unread ones there. Nothing changes.
       const current = await readMarkOf(teamId, key, channel)
-      if (current && cmpTs(current, latest) < 0) return { ok: true as const }
+      if (!current || cmpTs(current, latest) < 0) return { ok: true as const }
       const before = tsBefore(latest)
       const state = await getState(teamId)
       state.seen[channel] = before
