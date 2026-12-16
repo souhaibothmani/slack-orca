@@ -62,7 +62,7 @@ declare module 'orca' {
     /** Read up to `ts`: in the plugin, and in Slack (conversations.mark). */
     'conv.read': { input: { teamId: string; channel: string; ts: string }; output: { ok: true } }
     /** "To read": the newest message unread again, in the plugin and in Slack (conversations.mark). */
-    'conv.unread': { input: { teamId: string; channel: string }; output: { ok: true } }
+    'conv.unread': { input: { teamId: string; channel: string }; output: { ok: true; unread?: boolean } }
     /** The chat open in a visible panel (null: none): no desktop notification for it. */
     'conv.focus': { input: { teamId: string; channel: string | null }; output: { ok: true } }
     /** Mutes or unmutes a channel in the plugin (Slack's own mute is not in its public API). */

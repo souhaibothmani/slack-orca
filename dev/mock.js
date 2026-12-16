@@ -189,7 +189,7 @@ const answers = {
       a.convs = [...a.convs, { channel: p.channel, threadTs: null, count: 1, mention: false, latestTs: last.ts, preview: { user: last.user, botName: null, text: last.text } }]
       setTimeout(() => window.orca.__emit('activity.changed', { activity: { ...a }, totals }), 0)
     }
-    return { ok: true }
+    return { ok: true, unread: true }
   },
   'thread.read': () => ({ ok: true }),
   'ws.mute': ({ teamId, muted }) => {

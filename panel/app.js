@@ -267,6 +267,8 @@ const S = {
    *  "it is on" note { teamId, text }; the Other ways window { teamId, token, cookie, sending }. */
   login: null,
   loginNote: null,
+  /** A short note that is not an error (showHint). */
+  hint: null,
   paste: null,
   /** Workspaces whose Forward window already offered the login once (plugin storage). */
   offered: [],
@@ -508,11 +510,20 @@ async function markToRead(channel) {
   if (S.nav.screen === 'conv' && S.nav.channel === channel) go({ screen: 'home', team: teamId })
   void setInList(TOREAD_KEY, 'toRead', teamId, channel, true, 'To read')
   try {
-    await request('conv.unread', { teamId, channel })
+    const answer = await request('conv.unread', { teamId, channel })
+    if (answer?.unread === false) showHint('Kept in To read; left as is in Slack.')
   } catch (error) {
     S.error = `Not marked unread in Slack: ${error?.message ?? error}`
     render()
   }
+}
+
+/** A short note that is not an error: it goes by itself after a few seconds. */
+function showHint(text) {
+  const hint = { text }
+  S.hint = hint
+  render()
+  setTimeout(() => S.hint === hint && ((S.hint = null), render()), 6000)
 }
 
 function unmarkToRead(e, channel) {
@@ -1827,6 +1838,7 @@ function page(head, body, foot, bodyClass = '') {
     errorBanner(),
     forwardedNote(),
     S.forward ? null : loginBanner(),
+    S.hint ? h('div', { class: 'banner ok' }, icon('bookmark'), h('div', { class: 'banner-text' }, S.hint.text), h('button', { class: 'icon-btn', title: 'Close', 'aria-label': 'Close note', onclick: () => ((S.hint = null), render()) }, icon('x'))) : null,
     h('div', { class: `body ${bodyClass}`, key: 'body' }, body),
     foot ? h('div', { class: 'foot' }, foot) : null
   )
@@ -3539,6 +3551,7 @@ function homeScreen() {
     if (!S.folded.toread) body.push(toRead.map((x) => convRow(x.conv, x.title, unread.get(x.conv.id), true)))
   }
   // Favourites leave their own section and stay on top, as Slack's starred ones.
+  // Marked ones join the favourites set only so Channels and DMs leave them out too.
   const favs = new Set([...favoritesOf(S.nav.team), ...marked])
   const starred = [...channels, ...dms].filter((x) => favs.has(x.conv.id) && !marked.has(x.conv.id))
   if (starred.length) {

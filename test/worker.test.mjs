@@ -501,7 +501,7 @@ test('To read: no known read mark leaves both marks alone', async () => {
   const count = async () => (await ask('activity.get', { teamId: 'T1' })).activity.convs.filter((x) => x.channel === 'C1').map((x) => x.count)
   assert.deepEqual(await count(), [3])
   const marksBefore = calls.filter((c) => c.method === 'conversations.mark').length
-  await ask('conv.unread', { teamId: 'T1', channel: 'C1' })
+  assert.deepEqual(await ask('conv.unread', { teamId: 'T1', channel: 'C1' }), { ok: true, unread: false })
   assert.deepEqual(await count(), [3])
   assert.equal(calls.filter((c) => c.method === 'conversations.mark').length, marksBefore, 'no mark sent to Slack')
 })
@@ -523,6 +523,27 @@ test('To read: skips your own messages and joins; only your own messages: no mar
   slackState.history = [{ ts: '4.000000', user: 'U1', text: 'mine again' }]
   await ask('conv.unread', { teamId: 'T1', channel: 'C1' })
   assert.equal(calls.filter((c) => c.method === 'conversations.mark').length, marksBefore, 'nothing to leave unread')
+})
+
+test("To read: Slack's own older unread mark wins; the plugin follows it", async () => {
+  const { ask, tick } = fakeOrca()
+  await ask('ws.connect', { token: 'xoxp-acme' })
+  slackState.matches = [{ channel: { id: 'C1' }, ts: '1.000000', user: 'U2', text: 'seen at install' }]
+  await tick()
+  slackState.matches = [
+    { channel: { id: 'C1' }, ts: '2.100000', user: 'U2', text: 'one' },
+    { channel: { id: 'C1' }, ts: '2.200000', user: 'U2', text: 'two' },
+    { channel: { id: 'C1' }, ts: '3.000003', user: 'U2', text: 'three' }
+  ]
+  await tick()
+  await ask('conv.read', { teamId: 'T1', channel: 'C1', ts: '3.000003' })
+  assert.deepEqual((await ask('activity.get', { teamId: 'T1' })).activity.convs, [])
+  // Then "Mark unread" in Slack itself, on an older message.
+  slackState.lastRead = { C1: '2.000000' }
+  const marksBefore = calls.filter((c) => c.method === 'conversations.mark').length
+  assert.deepEqual(await ask('conv.unread', { teamId: 'T1', channel: 'C1' }), { ok: true, unread: true })
+  assert.equal(calls.filter((c) => c.method === 'conversations.mark').length, marksBefore, 'Slack left as it is')
+  assert.deepEqual((await ask('activity.get', { teamId: 'T1' })).activity.convs.map((x) => [x.channel, x.count]), [['C1', 3]])
 })
 
 test('tsBefore: one microsecond earlier, across a second', () => {

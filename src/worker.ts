@@ -2292,22 +2292,46 @@ export default function activate(orca: OrcaWorkerApi): void {
       const system = (m: Raw) => (logic?.isSystem ? logic.isSystem(m) : SYSTEM_SUBTYPES.has(String(m.subtype ?? '')))
       const latest = recent.find((m) => m.user !== selfId && !system(m))?.ts
       // Nothing to leave unread (empty, or only your own messages lately).
-      if (!isTs(latest)) return { ok: true as const }
-      // The mark only goes back: already before that message, the older unread ones stay unread too.
-      // No known mark (none yet, or Slack did not answer): the plugin already counts every message
-      // as unread, and a mark sent to Slack could hide older unread ones there. Nothing changes.
-      const current = await readMarkOf(teamId, key, channel)
-      if (!current || cmpTs(current, latest) < 0) return { ok: true as const }
+      if (!isTs(latest)) return { ok: true as const, unread: false }
       const before = tsBefore(latest)
+      // Note: your own message newer than `latest` still counts as a read mark in the plugin
+      // (compute's `mine`), so the plugin shows no badge then; Slack does show it unread.
       const state = await getState(teamId)
-      state.seen[channel] = before
-      saveState(teamId)
       const marks = slackRead.get(teamId) ?? new Map<string, { ts: string; at: number }>()
       slackRead.set(teamId, marks)
-      marks.set(channel, { ts: before, at: Date.now() })
-      await publish(teamId, activities.get(teamId)?.error ?? null)
+      /** The plugin's marks (its own and Slack's it knows) set to `ts`, back as well as forward. */
+      const setMarks = async (ts: string) => {
+        state.seen[channel] = ts
+        saveState(teamId)
+        marks.set(channel, { ts, at: Date.now() })
+        await publish(teamId, activities.get(teamId)?.error ?? null)
+      }
+      // Slack's own mark decides: it only ever goes back (a "Mark unread" made in Slack stays).
+      let lastRead: string | null = null
+      try {
+        const l = (await slack(key, 'conversations.info', { channel })).channel?.last_read
+        if (isTs(l)) lastRead = l
+      } catch {
+        // Not known: the plugin's marks below.
+      }
+      if (lastRead) {
+        if (cmpTs(lastRead, latest) < 0) {
+          // Already unread in Slack from an older message: the plugin follows Slack, Slack stays.
+          await setMarks(lastRead)
+          return { ok: true as const, unread: true }
+        }
+        await setMarks(before)
+        await slack(key, 'conversations.mark', { channel, ts: before })
+        return { ok: true as const, unread: true }
+      }
+      // Slack did not tell its mark: the plugin's own. Unknown, or already before that message:
+      // nothing changes (the plugin counts those as unread; a mark sent to Slack could hide some).
+      const known = marks.get(channel)?.ts
+      const current = known ? maxTs(state.seen[channel], known) : state.seen[channel]
+      if (!current || cmpTs(current, latest) < 0) return { ok: true as const, unread: false }
+      await setMarks(before)
       await slack(key, 'conversations.mark', { channel, ts: before })
-      return { ok: true as const }
+      return { ok: true as const, unread: true }
     })
   })
 
