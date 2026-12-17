@@ -2,7 +2,7 @@
 // Orca starts it on the panel's first plugin.request and transpiles this file when it loads.
 import type { OrcaWorkerApi } from 'orca/worker'
 import type { Activity, ActivityItem, Conv, HistoryPage, NotifyTarget, SearchHit, SlackCard, SlackFile, SlackImage, SlackMessage, SlackPreview, SlackShare, SlackUser, TeamData, ThreadItem, Totals, Workspace } from './protocol'
-import { createNotifier, openInOrca } from './notify.ts'
+import { createNotifier, focusedWorktree, openInOrca } from './notify.ts'
 import { clearCopies, copyToClipboard } from './clip.ts'
 import type { ClipFile } from './clip.ts'
 import { COPY_MAX_BYTES, COPY_MAX_MESSAGES, copyText, pickFiles, textFileName } from './copymsg.ts'
@@ -2715,7 +2715,7 @@ export default function activate(orca: OrcaWorkerApi): void {
   orca.panels.handle('link.orca', async ({ url }) => {
     if (typeof url !== 'string') throw fail('invalid_params', 'Not a web address.')
     try {
-      await openInOrca(url)
+      await openInOrca(url, undefined, await focusedWorktree(() => orca.host.call('workspace.readContext')))
     } catch (error) {
       throw fail('unavailable', (error as Error).message)
     }

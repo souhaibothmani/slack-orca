@@ -1495,7 +1495,7 @@ test('upload with "Also send to": a failure after the files are in the thread is
 })
 
 test('openInOrca: only web addresses; the next place when the command is missing; Orca’s own reason', async () => {
-  const { openInOrca, cliError, orcaCliPaths } = await import('../src/notify.ts')
+  const { openInOrca, cliError, orcaCliPaths, focusedWorktree } = await import('../src/notify.ts')
   const { mkdtempSync, writeFileSync, chmodSync } = await import('node:fs')
   const { tmpdir } = await import('node:os')
   for (const bad of ['javascript:alert(1)', '-x', 'https://a b', 'file:///etc/passwd']) await assert.rejects(openInOrca(bad, []), /Not a web address/)
@@ -1512,6 +1512,29 @@ test('openInOrca: only web addresses; the next place when the command is missing
   await openInOrca('https://example.com/a?b=1&c=2', ['/nope/orca', ok])
   const { readFileSync } = await import('node:fs')
   assert.deepEqual(readFileSync(`${dir}/args`, 'utf8').trim().split('\n'), ['open-url', '--url', 'https://example.com/a?b=1&c=2', '--json'])
+  // Newer Orcas need the workspace: the focused one, as the command line names it.
+  await openInOrca('https://example.com/w', ['/nope/orca', ok], 'identity:abc')
+  assert.deepEqual(readFileSync(`${dir}/args`, 'utf8').trim().split('\n'), ['open-url', '--url', 'https://example.com/w', '--worktree', 'identity:abc', '--json'])
+  const ctx = (v) => async () => v
+  assert.equal(await focusedWorktree(ctx({ workspaceId: 'identity:abc', branch: '', displayName: '', terminals: [] })), 'identity:abc')
+  assert.equal(await focusedWorktree(ctx({ workspaceId: 'folder:f1' })), 'id:folder:f1')
+  assert.equal(await focusedWorktree(ctx({ workspaceId: 'repo1::/home/x/app' })), 'id:repo1::/home/x/app')
+  for (const v of [null, {}, { workspaceId: '' }, { workspaceId: '--json' }, { workspaceId: 'a\nb' }]) assert.equal(await focusedWorktree(ctx(v)), undefined)
+  assert.equal(await focusedWorktree(async () => { throw new Error('not allowed') }), undefined, 'an Orca without the call: no workspace, as before')
+  // A newer Orca with no workspace focused: words the person can act on.
+  const picky = `${dir}/picky`
+  writeFileSync(picky, `#!/bin/sh\nprintf '%s\\n' "$@" >> ${dir}/picky-args\ncase "$*" in *--worktree*) echo '{"ok":false,"error":{"message":"selector_not_found"}}'; exit 1;; esac\necho '{"ok":false,"error":{"message":"Invalid input: expected string, received undefined"}}'\nexit 1\n`)
+  chmodSync(picky, 0o755)
+  await assert.rejects(openInOrca('https://example.com', [picky]), /Open a workspace in Orca/)
+  // A workspace this Orca does not know: once more without it, and Orca's first reason.
+  writeFileSync(`${dir}/picky-args`, '')
+  await assert.rejects(openInOrca('https://example.com', [picky], 'identity:gone'), /selector_not_found/)
+  const tries = readFileSync(`${dir}/picky-args`, 'utf8').split('\n')
+  assert.deepEqual([tries.filter((l) => l === 'open-url').length, tries.filter((l) => l === '--worktree').length], [2, 1], 'tried with it, then without')
+  const lenient = `${dir}/lenient`
+  writeFileSync(lenient, `#!/bin/sh\ncase "$*" in *--worktree*) echo '{"ok":false,"error":{"message":"selector_not_found"}}'; exit 1;; esac\nexit 0\n`)
+  chmodSync(lenient, 0o755)
+  await openInOrca('https://example.com', [lenient], 'identity:gone')
   assert.equal(cliError('not json', 'line 1\nthe reason\n'), 'the reason')
   assert.ok(orcaCliPaths('/home/x').includes('/home/x/.config/orca/linux-orca-cli-shim/orca'))
 })
