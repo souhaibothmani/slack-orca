@@ -2456,10 +2456,6 @@ img.ws-logo {
   font-size: 13px;
 }
 
-.msg.found {
-  background: color-mix(in srgb, #ecb22e 22%, transparent);
-}
-
 /* Search sections: chats by name first, then messages. */
 .hit-section {
   padding: 10px 12px 2px;
