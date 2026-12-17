@@ -2054,3 +2054,30 @@ test('forwarding login: a cancel during auth.test ends as cancelled, not as an e
     useLogin(null)
   }
 })
+
+test('rich_text lists become marked lines for the panel; Slack text stays for copy and search', async () => {
+  const { toMessage, richListText } = await import('../src/worker.ts')
+  const blocks = [{ type: 'rich_text', elements: [
+    { type: 'rich_text_section', elements: [{ type: 'text', text: 'Plan for ' }, { type: 'text', text: 'Monday ', style: { bold: true } }, { type: 'user', user_id: 'U1' }, { type: 'text', text: ':\n' }] },
+    { type: 'rich_text_list', style: 'bullet', elements: [
+      { type: 'rich_text_section', elements: [{ type: 'text', text: 'first ' }, { type: 'link', url: 'https://ex.com/a?b=1&c=2', text: 'doc' }] },
+      { type: 'rich_text_section', elements: [{ type: 'text', text: 'two\nlines' }, { type: 'emoji', name: 'wave', skin_tone: 3 }] }] },
+    { type: 'rich_text_list', style: 'ordered', indent: 1, offset: 2, elements: [{ type: 'rich_text_section', elements: [{ type: 'text', text: 'sub <x>', style: { italic: true, code: false } }] }] },
+    { type: 'rich_text_preformatted', elements: [{ type: 'text', text: 'a ``` b', style: { bold: true } }] },
+    { type: 'rich_text_quote', elements: [{ type: 'text', text: 'q' }] }] }]
+  const text = 'Plan for *Monday* <@U1>:\n• first <https://ex.com/a?b=1&amp;c=2|doc>\n• two\n   lines:wave::skin-tone-3:\n    3. _sub &lt;x&gt;_\n```\na `\u200b`` b\n```\n&gt; q'
+  assert.equal(richListText(blocks), text)
+  const m = toMessage({ ts: '1.000001', user: 'U2', text: 'Plan for Monday', blocks }, 'U1')
+  assert.equal(m.ownText, text)
+  assert.equal(m.text, 'Plan for Monday')
+  // No list: Slack's own text, no ownText.
+  const plain = toMessage({ ts: '1.000002', user: 'U2', text: 'hi', blocks: [{ type: 'rich_text', elements: [{ type: 'rich_text_section', elements: [{ type: 'text', text: 'hi' }] }] }] }, 'U1')
+  assert.equal(plain.ownText, undefined)
+  assert.equal(richListText(null), null)
+  // A bot's header and sections live only in Slack's text: that text stays.
+  const bot = toMessage({ ts: '1.000003', user: 'U2', text: 'Deploy done: header, summary and steps', blocks: [{ type: 'header', text: { type: 'plain_text', text: 'Deploy' } }, ...blocks] }, 'U1')
+  assert.equal(bot.ownText, undefined)
+  // Marks on each line, so a style over a line break still shows.
+  const two = richListText([{ type: 'rich_text', elements: [{ type: 'rich_text_list', style: 'bullet', elements: [{ type: 'rich_text_section', elements: [{ type: 'text', text: 'a\nb ', style: { bold: true } }] }] }] }])
+  assert.equal(two, '• *a*\n   *b* ')
+})

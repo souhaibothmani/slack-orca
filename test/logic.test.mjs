@@ -90,6 +90,23 @@ test('parse: snake_case and 2*3*4 are not styles; @here is highlighted', () => {
   assert.deepEqual(line.find((n) => n.t === 'special'), { t: 'special', label: '@here', me: true, token: '<!here>' })
 })
 
+test('parse: bullet and numbered lists, nested, with a line break inside an item', () => {
+  const b = L.parse('Plan:\n• one *bold*\n- two\n    1. sub\n       more\n◦ deep\n3) three\nafter\n2*3 and *bold* stay', ctx)
+  assert.deepEqual(b.map((x) => x.t), ['p', 'list', 'p'])
+  const list = b[1]
+  assert.deepEqual(list.items.map((i) => [i.depth, i.ordered, i.n]), [[0, false, 1], [0, false, 1], [1, true, 1], [1, false, 1], [0, true, 3]])
+  assert.deepEqual(list.items[0].lines[0], [{ t: 'text', v: 'one ' }, { t: 'b', children: [{ t: 'text', v: 'bold' }] }])
+  assert.deepEqual(list.items[2].lines.map((l) => L.plain(l)), ['sub', 'more'])
+  // The lines as written: previews, copy and edit see the text unchanged.
+  assert.deepEqual(list.lines.map((l) => L.plain(l)), ['• one bold', '- two', '    1. sub', '       more', '◦ deep', '3) three'])
+  assert.equal(L.preview('• first item\n• second', ctx), '• first item')
+  assert.equal(L.parse('*bold* start', ctx)[0].t, 'p')
+  // An empty line or a line like "- b" inside an item stays in the item; the numbers go on.
+  const kept = L.parse('1. a\n   \n   b\n   - c\n2. d', ctx)
+  assert.deepEqual(kept.map((x) => x.t), ['list'])
+  assert.deepEqual(kept[0].items.map((i) => [i.n, i.lines.map((l) => L.plain(l))]), [[1, ['a', '', 'b', '- c']], [2, ['d']]])
+})
+
 test('parse: code fences, quotes, unclosed fence', () => {
   const b = L.parse('before\n```\nx = <@U2>\ny &gt; 1\n```\nafter\n&gt; quoted\n&gt; more', ctx)
   assert.deepEqual(b.map((x) => x.t), ['p', 'pre', 'p', 'quote'])

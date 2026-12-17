@@ -216,6 +216,64 @@ function imageOf(url: unknown, alt: unknown, w: unknown, hgt: unknown): SlackIma
 /** Text of a block element: mrkdwn or plain_text objects. */
 const blockText = (t: Raw | undefined): string => (t && typeof t.text === 'string' ? t.text : '')
 
+const escapeMrkdwn = (s: string): string => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+const SAFE_ID = /^[A-Z0-9]{2,30}$/
+
+/** One element of a rich_text section as Slack text: styles, links, mentions, emoji. */
+function richElement(e: Raw): string {
+  if (e.type === 'text') {
+    const v = escapeMrkdwn(String(e.text ?? ''))
+    const s = (e.style ?? {}) as Raw
+    if (s.code) return v.split('\n').map((l) => (l.trim() ? l.replace(/^(\s*)([\s\S]*?)(\s*)$/, '$1`$2`$3') : l)).join('\n')
+    // Spaces stay outside the marks and each line gets its own, or the panel does not see them as styles.
+    const wrap = (t: string, mark: string) => t.split('\n').map((l) => (l.trim() ? l.replace(/^(\s*)([\s\S]*?)(\s*)$/, `$1${mark}$2${mark}$3`) : l)).join('\n')
+    return [s.strike && '~', s.italic && '_', s.bold && '*'].reduce((t: string, mark) => (mark ? wrap(t, mark) : t), v)
+  }
+  if (e.type === 'link' && typeof e.url === 'string') {
+    const label = typeof e.text === 'string' && e.text ? `|${escapeMrkdwn(e.text).replace(/\|/g, '')}` : ''
+    return `<${escapeMrkdwn(e.url).replace(/\|/g, '%7C')}${label}>`
+  }
+  if (e.type === 'user' && SAFE_ID.test(String(e.user_id))) return `<@${e.user_id}>`
+  if (e.type === 'channel' && SAFE_ID.test(String(e.channel_id))) return `<#${e.channel_id}>`
+  if (e.type === 'usergroup' && SAFE_ID.test(String(e.usergroup_id))) return `<!subteam^${e.usergroup_id}>`
+  if (e.type === 'broadcast' && ['here', 'channel', 'everyone'].includes(String(e.range))) return `<!${e.range}>`
+  if (e.type === 'emoji' && /^[a-z0-9_+'-]+$/.test(String(e.name))) return `:${e.name}${e.skin_tone ? `::skin-tone-${Number(e.skin_tone)}` : ''}:`
+  if (e.type === 'date') return escapeMrkdwn(String(e.fallback ?? ''))
+  if (e.type === 'color') return escapeMrkdwn(String(e.value ?? ''))
+  return ''
+}
+
+const richSection = (s: Raw): string => arr(s.elements).map(richElement).join('')
+/** An element inside a code block: its words and links, no marks (a code block shows them as typed). */
+const prePlain = (e: Raw): string => (e.type === 'text' ? escapeMrkdwn(String(e.text ?? '')) : e.type === 'link' ? escapeMrkdwn(String(e.text || e.url || '')) : richElement(e))
+
+/**
+ * A message's rich_text blocks as Slack text, with each list item on its own line: "• " or "1. ",
+ * 4 spaces per level. Null when the blocks have no list: Slack's own text is then the same.
+ */
+export function richListText(blocks: unknown): string | null {
+  const rich = arr(blocks).filter((b) => b.type === 'rich_text')
+  if (!rich.some((b) => arr(b.elements).some((e) => e.type === 'rich_text_list'))) return null
+  const parts: string[] = []
+  for (const b of rich) {
+    for (const e of arr(b.elements).slice(0, 200)) {
+      if (e.type === 'rich_text_section') parts.push(richSection(e).replace(/\n$/, ''))
+      else if (e.type === 'rich_text_preformatted') parts.push('```\n' + arr(e.elements).map(prePlain).join('').replace(/```/g, '`\u200b``').replace(/\n$/, '') + '\n```')
+      else if (e.type === 'rich_text_quote') parts.push(richSection(e).replace(/\n$/, '').split('\n').map((l) => `&gt; ${l}`).join('\n'))
+      else if (e.type === 'rich_text_list') {
+        const indent = '    '.repeat(Math.min(Math.max(Number(e.indent) || 0, 0), 8))
+        const start = Math.max(Number(e.offset) || 0, 0)
+        arr(e.elements).forEach((item, i) => {
+          const marker = e.style === 'ordered' ? `${start + i + 1}. ` : '• '
+          // A line break inside an item stays in the item.
+          parts.push(indent + marker + richSection(item).replace(/\n$/, '').replace(/\n/g, `\n${indent}   `))
+        })
+      }
+    }
+  }
+  return parts.join('\n')
+}
+
 /**
  * An app's attachment as Slack draws it: bar, pretext, title, text, fields, footer. Blocks inside
  * it (Linear, Jira…) add their sections, fields and context lines; buttons and menus are left out.
@@ -322,7 +380,10 @@ export function toMessage(raw: Raw, selfId: string): SlackMessage {
     .filter((c) => !(c.text === raw.text && !c.title && !c.fields.length && !c.pretext))
   const text = [raw.text ?? '', ...extra].filter(Boolean).join('\n')
   // Past 6 cards, the rest stay as text, as before.
-  const ownText = [raw.text ?? '', ...sharedText, ...extraOf(appAttachments.slice(6))].filter(Boolean).join('\n')
+  // Lists come from the blocks: Slack's text may not mark the items. Only when the blocks hold all
+  // the words (rich text and pictures): a bot's sections and headers live only in Slack's text.
+  const listText = arr(raw.blocks).every((b) => b.type === 'rich_text' || b.type === 'image') ? richListText(raw.blocks) : null
+  const ownText = [listText ?? raw.text ?? '', ...sharedText, ...extraOf(appAttachments.slice(6))].filter(Boolean).join('\n')
   const user = raw.user ? String(raw.user) : null
   return {
     ts: String(raw.ts),
@@ -354,7 +415,7 @@ export function toMessage(raw: Raw, selfId: string): SlackMessage {
     ...(cards.length ? { cards } : {}),
     ...(images.length ? { images: images.slice(0, 4) } : {}),
     ...(shares.some(Boolean) ? { shares: shares.filter((x): x is SlackShare => x !== null) } : {}),
-    ...(cards.length || images.length || shares.some(Boolean) ? { ownText } : {}),
+    ...(cards.length || images.length || shares.some(Boolean) || listText !== null ? { ownText } : {}),
     reactions: ((raw.reactions as Raw[]) ?? []).map((r) => ({
       name: String(r.name),
       count: Number(r.count ?? 0),

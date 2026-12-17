@@ -573,6 +573,25 @@ svg {
   min-height: 1em;
 }
 
+.text ul,
+.text ol {
+  margin: 2px 0;
+  padding-left: 22px;
+  white-space: normal;
+}
+
+.text li {
+  white-space: pre-wrap;
+}
+
+.text li ul {
+  list-style-type: circle;
+}
+
+.text li li ul {
+  list-style-type: square;
+}
+
 .text blockquote {
   margin: 2px 0;
   padding-left: 10px;

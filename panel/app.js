@@ -2067,11 +2067,31 @@ function textOf(m) {
   return richText(m.ownText ?? m.text)
 }
 
-/** Slack text (mrkdwn) as paragraphs, quotes and code blocks. */
+/** List items as nested <ul> and <ol>: a deeper item goes in the item above it. */
+function listNode(items) {
+  const root = h('div', { class: 'p' })
+  const stack = []
+  for (const it of items) {
+    while (stack.length && (stack[stack.length - 1].depth > it.depth || (stack[stack.length - 1].depth === it.depth && stack[stack.length - 1].ordered !== it.ordered))) stack.pop()
+    let top = stack[stack.length - 1]
+    if (!top || top.depth < it.depth) {
+      const list = h(it.ordered ? 'ol' : 'ul', it.ordered && it.n !== 1 ? { start: String(it.n) } : {})
+      const parent = top?.list.lastElementChild ?? root
+      parent.append(list)
+      top = { depth: it.depth, ordered: it.ordered, list }
+      stack.push(top)
+    }
+    top.list.append(h('li', it.ordered ? { value: String(it.n) } : {}, it.lines.flatMap((line, i) => (i ? [h('br'), ...inlineNodes(line)] : inlineNodes(line)))))
+  }
+  return root
+}
+
+/** Slack text (mrkdwn) as paragraphs, quotes, lists and code blocks. */
 function richText(text) {
   const blocks = parse(text, ctx())
   return blocks.map((b) => {
     if (b.t === 'pre') return h('pre', {}, b.v)
+    if (b.t === 'list') return listNode(b.items)
     const lines = b.lines.flatMap((line, i) => (i ? [h('br'), ...inlineNodes(line)] : inlineNodes(line)))
     return h(b.t === 'quote' ? 'blockquote' : 'div', { class: 'p' }, lines)
   })

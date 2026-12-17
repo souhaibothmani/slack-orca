@@ -378,7 +378,15 @@ export function plain(nodes) {
   return nodes.map((n) => (n.children ? plain(n.children) : n.v ?? n.label ?? '')).join('')
 }
 
-/** Blocks: { t: 'p' | 'quote', lines: Node[][] } and { t: 'pre', v }. */
+// A list item: "• ", "- ", "* " or "1. ", 4 spaces per level (Slack's own lists, see richListText).
+const LIST_ITEM = /^( *)(?:([•◦▪▫‣-]|\*)|(\d{1,3})[.)]) +(\S.*)$/
+// Slack marks deeper items with other bullets when it leaves the spaces out.
+const GLYPH_DEPTH = { '◦': 1, '▪': 2, '▫': 2 }
+
+/**
+ * Blocks: { t: 'p' | 'quote', lines: Node[][] }, { t: 'pre', v } and
+ * { t: 'list', items: { depth, ordered, n, lines: Node[][] }[], lines: Node[][] } (the lines as written).
+ */
 export function parse(text, ctx) {
   const blocks = []
   const parts = String(text ?? '').split(/```/)
@@ -396,10 +404,29 @@ export function parse(text, ctx) {
     if (i < parts.length - 1) source = source.replace(/\n$/, '')
     if (!source && parts.length > 1) return
     for (const line of source.split('\n')) {
+      const prev = blocks[blocks.length - 1]
+      // A line break inside an item: the next line is indented under it, 3 spaces past the item's
+      // level (an empty line too), even when it starts like an item.
+      if (prev && prev.t === 'list' && /^( {4})* {3}(\S|$)/.test(line)) {
+        prev.items[prev.items.length - 1].lines.push(inline(line.trimStart(), ctx))
+        prev.lines.push(inline(line, ctx))
+        continue
+      }
+      const item = LIST_ITEM.exec(line)
+      if (item) {
+        const [, spaces, glyph, n, rest] = item
+        const depth = Math.min(spaces ? Math.floor(spaces.length / 4) : (GLYPH_DEPTH[glyph] ?? 0), 8)
+        const entry = { depth, ordered: n !== undefined, n: n === undefined ? 1 : Number(n), lines: [inline(rest, ctx)] }
+        // `lines` keeps each line as written, marker too: previews, copy and edit read it.
+        if (prev && prev.t === 'list') {
+          prev.items.push(entry)
+          prev.lines.push(inline(line, ctx))
+        } else blocks.push({ t: 'list', items: [entry], lines: [inline(line, ctx)] })
+        continue
+      }
       const quote = /^&gt;\s?/.exec(line)
       const kind = quote ? 'quote' : 'p'
       const nodes = inline(quote ? line.slice(quote[0].length) : line, ctx)
-      const prev = blocks[blocks.length - 1]
       if (prev && prev.t === kind) prev.lines.push(nodes)
       else blocks.push({ t: kind, lines: [nodes] })
     }
