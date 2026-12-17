@@ -67,7 +67,7 @@ function fakeSlack() {
         ok: true,
         members: [
           { id: 'U1', name: 'sam', profile: { display_name: '', real_name: 'Sam', image_72: 'https://avatars.slack-edge.com/sam_72.jpg' } },
-          { id: 'U2', name: 'robin', profile: { display_name: 'Robin V', real_name: 'Robin Vale', title: 'Designer', image_72: 'https://avatars.slack-edge.com/robin_72.jpg' } },
+          { id: 'U2', name: 'robin', profile: { display_name: 'Robin V', real_name: 'Robin Vale', title: 'Designer', image_72: slackState.robinPicture ?? 'https://avatars.slack-edge.com/robin_72.jpg' } },
           { id: 'U3', name: 'big', profile: { real_name: 'Big Picture', image_72: 'https://avatars.slack-edge.com/huge_72.jpg' } },
           { id: 'U4', name: 'odd', profile: { real_name: 'Odd Host', image_72: 'https://evil.example/a.jpg' } }
         ]
@@ -1073,7 +1073,9 @@ test('the channel and people list survives a restart; an old copy answers at onc
   await third.settle()
   assert.ok(third.posts.some((p) => p.event === 'team.changed' && p.payload.teamId === 'T1'))
   assert.ok((await third.ask('team.load', { teamId: 'T1' })).loadedAt > 1, 'the fresh copy is answered from memory')
-  assert.ok((await third.ask('team.load', { teamId: 'T1' })).users.every((u) => u.avatar === null), 'no picture URLs to the panel')
+  const forPanel = (await third.ask('team.load', { teamId: 'T1' })).users
+  assert.ok(forPanel.every((u) => u.avatar === null || !u.avatar.includes('http')), 'no picture URLs to the panel')
+  assert.ok(forPanel.find((u) => u.id === 'U2').avatar, 'a short hash tells the panel when a picture changes')
 })
 
 test('a chat\'s newest page is kept for an instant open; older pages are not', async () => {
@@ -1113,6 +1115,48 @@ test('profile pictures: public CDN without the token, size capped, other hosts i
   const before = calls.length
   assert.deepEqual(Object.keys((await again.ask('avatars.get', { teamId: 'T1', ids: ['U2'] })).avatars), ['U2'])
   assert.equal(calls.length, before, 'from storage, no download')
+  // A new picture on the profile: the fresh list brings its address, and it is fetched again.
+  slackState.robinPicture = 'https://avatars.slack-edge.com/robin_new_72.jpg'
+  const hashBefore = (await again.ask('team.load', { teamId: 'T1' })).users.find((u) => u.id === 'U2').avatar
+  const hashAfter = (await again.ask('team.load', { teamId: 'T1', fresh: true })).users.find((u) => u.id === 'U2').avatar
+  assert.notEqual(hashAfter, hashBefore)
+  assert.deepEqual(Object.keys((await again.ask('avatars.get', { teamId: 'T1', ids: ['U2'] })).avatars), ['U2'])
+  assert.ok(calls.slice(before).some((c) => c.method === 'AVATAR' && c.url.includes('robin_new')), 'the new picture is downloaded')
+  const after = calls.length
+  await again.ask('avatars.get', { teamId: 'T1', ids: ['U2'] })
+  assert.equal(calls.length, after, 'then kept again')
+  // Pictures kept by an older version (no address): shown, and fetched again once.
+  const old = fakeOrca({ storage: again.storage, secrets: again.secrets })
+  old.storage.delete('avatars2.T1')
+  old.storage.set('avatars.T1', { U2: 'data:image/jpeg;base64,OLD' })
+  await old.ask('team.load', { teamId: 'T1' })
+  await old.ask('avatars.get', { teamId: 'T1', ids: ['U9'] })
+  assert.equal(old.storage.get('avatars2.T1').U2.d, 'data:image/jpeg;base64,OLD', 'moved before any fetch')
+  const n = calls.length
+  assert.equal((await old.ask('avatars.get', { teamId: 'T1', ids: ['U2'] })).avatars.U2, 'data:image/jpeg;base64,/9j/')
+  assert.equal(calls.slice(n).filter((c) => c.method === 'AVATAR').length, 1)
+  await old.settle()
+  assert.ok(old.storage.has('avatars2.T1') && !old.storage.has('avatars.T1'), 'moved to the new key: an older version never reads the new entries')
+})
+
+test('the background refresh tells the panel when the people list changed (a new picture), once', async () => {
+  const { ask, tick, posts } = fakeOrca()
+  await ask('ws.connect', { token: 'xoxp-acme' })
+  await tick()
+  const realNow = Date.now
+  try {
+    slackState.robinPicture = 'https://avatars.slack-edge.com/robin_new_72.jpg'
+    Date.now = () => realNow() + 21 * 60_000
+    const before = posts.length
+    await tick()
+    assert.equal(posts.slice(before).filter((p) => p.event === 'team.changed').length, 1)
+    Date.now = () => realNow() + 42 * 60_000
+    const again = posts.length
+    await tick()
+    assert.equal(posts.slice(again).filter((p) => p.event === 'team.changed').length, 0, 'the same list: nothing to tell')
+  } finally {
+    Date.now = realNow
+  }
 })
 
 test('disconnect removes every cache of the workspace', async () => {

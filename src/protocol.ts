@@ -162,7 +162,8 @@ export type SlackUser = {
   realName: string
   /** The job title on the profile; empty when not set. */
   title: string
-  /** The profile picture on Slack's CDN; the worker turns it into a data: URL (avatars.get). */
+  /** The profile picture on Slack's CDN; the worker turns it into a data: URL (avatars.get). The
+   *  panel gets a short hash of it instead, to see when the picture changes. */
   avatar: string | null
   bot: boolean
   deleted: boolean

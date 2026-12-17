@@ -1172,7 +1172,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       myThreads.delete(workspace.teamId)
       forgetThreads(workspace.teamId)
       dropWrites(workspace.teamId)
-      for (const k of ['activity', 'team', 'history', 'avatars', 'recent', 'threads']) await orca.storage.delete(`${k}.${workspace.teamId}`)
+      for (const k of ['activity', 'team', 'history', 'avatars', 'avatars2', 'recent', 'threads']) await orca.storage.delete(`${k}.${workspace.teamId}`)
     }
     // A new token may have team:read now: look for the logo again.
     teamIcons.delete(workspace.teamId)
@@ -1220,7 +1220,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     recents.delete(teamId)
     forgetThreads(teamId)
     dropWrites(teamId)
-    for (const k of ['activity', 'team', 'history', 'avatars', 'teamicon', 'recent', 'threads']) await orca.storage.delete(`${k}.${teamId}`)
+    for (const k of ['activity', 'team', 'history', 'avatars', 'avatars2', 'teamicon', 'recent', 'threads']) await orca.storage.delete(`${k}.${teamId}`)
     orca.panels.post('ws.changed', { workspaces })
     return { workspaces }
   })
@@ -1235,9 +1235,9 @@ export default function activate(orca: OrcaWorkerApi): void {
     return teams.get(teamId) ?? null
   }
 
-  /** The panel never needs the picture URLs (pictures come from avatars.get): leave them out, the
-   *  answer stays under 1 MiB for bigger workspaces. */
-  const forPanel = (team: TeamData): TeamData => ({ ...team, users: team.users.map((u) => (u.avatar ? { ...u, avatar: null } : u)) })
+  /** The panel never needs the picture URLs (pictures come from avatars.get): a short hash in their
+   *  place tells it a picture changed, and the answer stays under 1 MiB for bigger workspaces. */
+  const forPanel = (team: TeamData): TeamData => ({ ...team, users: team.users.map((u) => (u.avatar ? { ...u, avatar: hashOf(u.avatar) } : u)) })
 
   orca.panels.handle('team.load', async ({ teamId, fresh }) => {
     if (fresh) return forPanel(await loadTeam(teamId))
@@ -1389,13 +1389,34 @@ export default function activate(orca: OrcaWorkerApi): void {
     return { ids: ids.filter(isId), more: Boolean(cursor), users }
   })
 
-  const avatars = new Map<string, Promise<Record<string, string>>>()
-  function avatarCache(teamId: string): Promise<Record<string, string>> {
+  /** Each picture with the address it came from (`u`): a new address on the profile fetches it again. */
+  type AvatarEntry = { u: string; d: string }
+  const avatars = new Map<string, Promise<Record<string, AvatarEntry>>>()
+  function avatarCache(teamId: string): Promise<Record<string, AvatarEntry>> {
     let cache = avatars.get(teamId)
     if (!cache) {
-      cache = orca.storage
-        .get(`avatars.${teamId}`)
-        .then((v) => (v && typeof v === 'object' && !Array.isArray(v) ? (v as unknown as Record<string, string>) : {}))
+      // A new key: an older version of the plugin reads `avatars.` as plain strings.
+      cache = Promise.all([orca.storage.get(`avatars2.${teamId}`), orca.storage.get(`avatars.${teamId}`)])
+        .then(async ([now, before]) => {
+          const v = now ?? before
+          const out: Record<string, AvatarEntry> = {}
+          if (v && typeof v === 'object' && !Array.isArray(v))
+            for (const [id, e] of Object.entries(v as Record<string, unknown>)) {
+              // Kept before the address was kept: shown until the fetch again brings the new one.
+              if (typeof e === 'string') out[id] = { u: '', d: e }
+              else if (e && typeof e === 'object' && typeof (e as AvatarEntry).d === 'string') out[id] = { u: String((e as AvatarEntry).u ?? ''), d: (e as AvatarEntry).d }
+            }
+          if (before) {
+            // The old pictures go to the new key first: a worker that stops before any fetch keeps them.
+            try {
+              if (!now && Object.keys(out).length && (await list()).some((w) => w.teamId === teamId)) await orca.storage.set(`avatars2.${teamId}`, out as unknown as never)
+              await orca.storage.delete(`avatars.${teamId}`)
+            } catch (e) {
+              orca.log(`avatars not moved: ${(e as Error).message}`)
+            }
+          }
+          return out
+        })
         .catch(() => ({}))
       avatars.set(teamId, cache)
     }
@@ -1422,15 +1443,19 @@ export default function activate(orca: OrcaWorkerApi): void {
     await token(teamId)
     const cache = await avatarCache(teamId)
     const team = await cachedTeam(teamId)
-    const byId = new Map([...(team?.users ?? []), ...(seen.get(teamId)?.values() ?? [])].map((u) => [u.id, u]))
+    // The team list last: it is fetched again every 20 minutes, people found by users.info never.
+    const byId = new Map([...(seen.get(teamId)?.values() ?? []), ...(team?.users ?? [])].map((u) => [u.id, u]))
     const wanted = ids.filter(isId).slice(0, 40)
-    const missing = wanted.filter((id) => !cache[id] && byId.get(id)?.avatar)
+    // New people, and people whose profile now points to another picture.
+    const missing = wanted.filter((id) => byId.get(id)?.avatar && cache[id]?.u !== byId.get(id)?.avatar)
     let added = false
     for (let i = 0; i < missing.length; i += 6) {
-      const got = await Promise.all(missing.slice(i, i + 6).map(async (id) => [id, await fetchAvatar(byId.get(id)!.avatar!)] as const))
-      for (const [id, data] of got)
+      const got = await Promise.all(missing.slice(i, i + 6).map(async (id) => [id, byId.get(id)!.avatar!, await fetchAvatar(byId.get(id)!.avatar!)] as const))
+      for (const [id, url, data] of got)
         if (data) {
-          cache[id] = data
+          // Last in the order: the oldest go first when the cache is full.
+          delete cache[id]
+          cache[id] = { u: url, d: data }
           added = true
         }
     }
@@ -1438,15 +1463,16 @@ export default function activate(orca: OrcaWorkerApi): void {
       const keys = Object.keys(cache)
       for (const old of keys.slice(0, Math.max(0, keys.length - AVATARS_KEPT))) delete cache[old]
       if ((await list()).some((w) => w.teamId === teamId))
-        await orca.storage.set(`avatars.${teamId}`, cache as unknown as never).catch((e) => orca.log(`avatars not saved: ${(e as Error).message}`))
+        await orca.storage.set(`avatars2.${teamId}`, cache as unknown as never).catch((e) => orca.log(`avatars not saved: ${(e as Error).message}`))
     }
     const out: Record<string, string> = {}
     let size = 0
     for (const id of wanted) {
-      if (!cache[id]) continue
-      size += cache[id].length + id.length + 8
+      // A picture removed from the profile is not shown any more.
+      if (!cache[id] || byId.get(id)?.avatar === null) continue
+      size += cache[id].d.length + id.length + 8
       if (size > AVATARS_ANSWER_MAX) break
-      out[id] = cache[id]
+      out[id] = cache[id].d
     }
     return { avatars: out }
   })
@@ -2243,7 +2269,9 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   async function reloadTeam(teamId: string): Promise<void> {
     lastTeamReload.set(teamId, Date.now())
-    await loadTeam(teamId)
+    // A new channel or a new profile picture: the open panel asks for the fresh list.
+    const { changed } = await loadTeamFull(teamId)
+    if (changed) orca.panels.post('team.changed', { teamId })
   }
 
   async function notify(ws: Workspace, alerts: Hit[]): Promise<void> {

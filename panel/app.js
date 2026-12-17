@@ -656,7 +656,10 @@ async function loadTeam(fresh = false, quiet = false) {
   const teamId = S.nav.team
   if (!teamId) return
   const answer = await run(() => request('team.load', { teamId, fresh }, { timeoutMs: 90_000 }), quiet)
-  if (answer) S.teams.set(teamId, answer)
+  if (answer) {
+    forgetChangedAvatars(teamId, S.teams.get(teamId), answer)
+    S.teams.set(teamId, answer)
+  }
   render()
 }
 
@@ -2029,6 +2032,23 @@ async function flushAvatars() {
       if (left.length && Object.keys(answer.avatars).length) for (const id of left) avatarAsked.delete(`${teamId}:${id}`)
       render()
     }
+}
+
+/** People whose profile picture changed in a fresher list: asked again (the old one shows meanwhile). */
+function forgetChangedAvatars(teamId, before, after) {
+  if (!before) return
+  const old = new Map(before.users.map((u) => [u.id, u.avatar]))
+  for (const u of after.users) {
+    if (!old.has(u.id) || old.get(u.id) === u.avatar) continue
+    const key = `${teamId}:${u.id}`
+    avatarsGone.delete(key)
+    avatarsReasked.delete(key)
+    // A picture removed from the profile: the initials.
+    if (!u.avatar) S.avatars.delete(key)
+    avatarAsked.delete(key)
+    // A picture already shown is asked again now; the others when they are drawn.
+    if (S.avatars.has(key)) wantAvatar(teamId, u.id)
+  }
 }
 
 function avatar(id, name, small = false, teamId = S.nav.team) {
@@ -4410,6 +4430,7 @@ orca.plugin.on('team.changed', async ({ teamId }) => {
   if (!S.workspaces?.some((w) => w.teamId === teamId)) return
   const team = await request('team.load', { teamId }, { timeoutMs: 90_000 }).catch(() => null)
   if (!team || !S.workspaces?.some((w) => w.teamId === teamId)) return
+  forgetChangedAvatars(teamId, S.teams.get(teamId), team)
   S.teams.set(teamId, team)
   render()
 })
