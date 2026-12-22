@@ -7,7 +7,7 @@ declare const Buffer: {
   from(data: string | Uint8Array, encoding?: 'utf8' | 'base64' | 'latin1'): Buffer
 }
 
-declare const process: { platform: string }
+declare const process: { platform: string; env: Record<string, string | undefined> }
 
 declare module 'node:fs' {
   export const constants: { X_OK: number }
@@ -45,7 +45,7 @@ declare module 'node:child_process' {
   export function spawn(
     file: string,
     args: string[],
-    options: { stdio: ['pipe', 'pipe', 'ignore'] }
+    options: { stdio: ['pipe', 'pipe', 'ignore']; env?: Record<string, string | undefined> }
   ): {
     stdin: { end(data: string): void; on(event: 'error', listener: (error: Error) => void): void } | null
     stdout: { on(event: 'data', listener: (chunk: unknown) => void): void } | null
