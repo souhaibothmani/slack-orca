@@ -3460,8 +3460,11 @@ function threadRow(t) {
       : t.kind === 'group'
         ? groupTitle(c, t.channelName)
         : '#' + t.channelName
-  const who = t.root.user ? userLabel(c, t.root.user) : t.root.botName ?? ''
-  const text = preview(t.root.text, c, 200) || 'File or attachment'
+  // The newest reply, so the row says where the thread is now; a list kept from before has only the root.
+  const shown = t.last ?? t.root
+  const who = shown.user ? userLabel(c, shown.user) : shown.botName ?? ''
+  const text = preview(shown.text, c, 200) || 'File or attachment'
+  const started = t.last ? preview(t.root.text, c, 200) : ''
   // New replies since you last looked: the same mark the home's Thread section uses.
   const fresh = (S.activity.get(S.nav.team)?.threads ?? []).find((x) => x.channel === t.channel && x.threadTs === t.threadTs)
   return h(
@@ -3472,7 +3475,7 @@ function threadRow(t) {
       'span',
       { class: 'activity-text' },
       h('span', { class: 'activity-title' }, where, h('span', { class: 'activity-time' }, `${dayLabel(t.latestReply)} ${clock(t.latestReply)}`)),
-      h('span', { class: 'activity-preview' }, who ? `${who}: ${text}` : text),
+      h('span', { class: 'activity-preview', ...(started ? { title: `Thread: ${started}` } : {}) }, who ? `${who}: ${text}` : text),
       h(
         'span',
         { class: 'thread-foot' },

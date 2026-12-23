@@ -1391,7 +1391,10 @@ test('threads.mine lists the threads you are in, newest reply first, and keeps t
   const latest = { '100.000001': '160.000001', '200.000001': '500.000001', '400.000001': '450.000001' }
   slackState.replies = (p) => {
     const reply = latest[p.ts]
-    return { ok: true, messages: [{ ts: p.ts, user: 'U2', text: `root ${p.ts}`, thread_ts: p.ts, ...(reply ? { reply_count: 2, latest_reply: reply, reply_users: ['U2', 'U1'] } : {}) }] }
+    const root = { ts: p.ts, user: 'U2', text: `root ${p.ts}`, thread_ts: p.ts, ...(reply ? { reply_count: 2, latest_reply: reply, reply_users: ['U2', 'U1'] } : {}) }
+    // The newest reply, asked by its ts (Slack sends the parent first); G1's is not there any more.
+    if (p.oldest && p.ts !== '400.000001') return { ok: true, messages: [root, { ts: p.oldest, user: 'U3', text: `last of ${p.ts}`, thread_ts: p.ts }] }
+    return { ok: true, messages: [root] }
   }
   const before = calls.length
   const a = await ask('threads.mine', { teamId: 'T1' })
@@ -1402,6 +1405,10 @@ test('threads.mine lists the threads you are in, newest reply first, and keeps t
   ])
   assert.equal(a.threads[1].kind, 'private')
   assert.deepEqual(a.threads[0].replyUsers, ['U2', 'U1'])
+  // The row shows the newest reply; without it (G1), the root.
+  assert.deepEqual(a.threads.map((t) => t.last?.text ?? null), ['last of 200.000001', null, 'last of 100.000001'])
+  assert.equal(a.threads[0].last.user, 'U3')
+  assert.equal(a.threads[0].root.text, 'root 200.000001')
   const searches = calls.slice(before).filter((c) => c.method === 'search.messages').map((c) => c.params.query)
   assert.deepEqual(searches, ['from:<@U1>', '<@U1>'])
   // Asked again within the minute: no new call to Slack.
@@ -1684,7 +1691,10 @@ test('threads.mine: a thread the activity search shows no new reply for is not a
     { channel: { id: 'C2', name: 'web' }, ts: '200.000001', user: 'U1', text: 'question' }
   ]
   const latest = { '100.000001': '160.000001', '200.000001': '500.000001' }
-  slackState.replies = (p) => ({ ok: true, messages: [{ ts: p.ts, user: 'U2', text: `root ${p.ts}`, thread_ts: p.ts, reply_count: 2, latest_reply: latest[p.ts], reply_users: ['U2'] }] })
+  slackState.replies = (p) => {
+    const root = { ts: p.ts, user: 'U2', text: `root ${p.ts}`, thread_ts: p.ts, reply_count: 2, latest_reply: latest[p.ts], reply_users: ['U2'] }
+    return { ok: true, messages: p.oldest ? [root, { ts: p.oldest, user: 'U2', text: `reply ${p.oldest}`, thread_ts: p.ts }] : [root] }
+  }
   await first.ask('threads.mine', { teamId: 'T1' })
   await deactivate()
   // Two minutes later (the search index lags, so a search a minute after the copy counts).
@@ -1699,7 +1709,8 @@ test('threads.mine: a thread the activity search shows no new reply for is not a
   const n = calls.length
   await again.ask('threads.mine', { teamId: 'T1' })
   await again.settle()
-  assert.deepEqual(calls.slice(n).filter((c) => c.method === 'conversations.replies').map((c) => c.params.ts), ['200.000001'])
+  // Its root, then its newest reply: two calls for the one thread asked.
+  assert.deepEqual(calls.slice(n).filter((c) => c.method === 'conversations.replies').map((c) => [c.params.ts, c.params.oldest ?? null]), [['200.000001', null], ['200.000001', '600.000001']])
   const c = await again.ask('threads.mine', { teamId: 'T1', kept: true })
   assert.deepEqual(c.threads.map((t) => [t.threadTs, t.latestReply]), [['200.000001', '600.000001'], ['100.000001', '160.000001']])
   // Refresh (past its 15 s) asks every thread again.
@@ -1707,7 +1718,59 @@ test('threads.mine: a thread the activity search shows no new reply for is not a
   Date.now = () => realNow() + 140_000
   await again.ask('threads.mine', { teamId: 'T1', fresh: true })
   Date.now = realNow
-  assert.deepEqual(calls.slice(m).filter((c) => c.method === 'conversations.replies').map((c) => c.params.ts).sort(), ['100.000001', '200.000001'])
+  const refreshed = calls.slice(m).filter((c) => c.method === 'conversations.replies')
+  assert.deepEqual(refreshed.map((c) => c.params.ts).sort(), ['100.000001', '200.000001'])
+  assert.ok(refreshed.every((c) => !c.params.oldest), 'newest replies already fetched are not asked again')
+  slackState.replies = null
+})
+
+test('threads.mine: the newest reply failing shows the root; Slack slowing down makes the list partial', async () => {
+  const { ask, storage, secrets } = fakeOrca()
+  await ask('ws.connect', { token: 'xoxp-acme' })
+  slackState.matches = [{ channel: { id: 'C2', name: 'web' }, ts: '200.000001', user: 'U1', text: 'question' }]
+  let error = 'thread_not_found'
+  slackState.replies = (p) =>
+    p.oldest ? { ok: false, error } : { ok: true, messages: [{ ts: p.ts, user: 'U2', text: 'root', thread_ts: p.ts, reply_count: 1, latest_reply: '500.000001', reply_users: ['U2'] }] }
+  const a = await ask('threads.mine', { teamId: 'T1' })
+  assert.equal(a.threads[0].last, null)
+  assert.equal(a.threads[0].root.text, 'root')
+  assert.equal(a.partial, undefined, 'a reply gone is not a partial list')
+  await deactivate()
+  const kept = structuredClone(storage.get('threads.T1'))
+  assert.equal(kept.threads.length, 1)
+  error = 'ratelimited'
+  const again = fakeOrca({ storage, secrets })
+  const b = await again.ask('threads.mine', { teamId: 'T1', fresh: true })
+  assert.equal(b.partial, true)
+  assert.equal(b.threads[0].last, null, 'the row still shows the root')
+  await deactivate()
+  assert.deepEqual(storage.get('threads.T1'), kept, 'a partial list is not stored')
+  slackState.replies = null
+})
+
+test('threads.mine: a thread kept without its newest reply (a list from before) is asked again', async (t) => {
+  const first = fakeOrca()
+  await first.ask('ws.connect', { token: 'xoxp-acme' })
+  slackState.matches = [{ channel: { id: 'C2', name: 'web' }, ts: '200.000001', user: 'U1', text: 'question' }]
+  slackState.replies = (p) => {
+    const root = { ts: p.ts, user: 'U2', text: 'root', thread_ts: p.ts, reply_count: 1, latest_reply: '500.000001', reply_users: ['U2'] }
+    return { ok: true, messages: p.oldest ? [root, { ts: p.oldest, user: 'U3', text: 'newest', thread_ts: p.ts }] : [root] }
+  }
+  await first.ask('threads.mine', { teamId: 'T1' })
+  await deactivate()
+  // As an older version stored it: no `last`.
+  const old = first.storage.get('threads.T1')
+  delete old.threads[0].last
+  first.storage.set('threads.T1', old)
+  const realNow = Date.now
+  Date.now = () => realNow() + 120_000
+  t.after(() => (Date.now = realNow))
+  const again = fakeOrca({ storage: first.storage, secrets: first.secrets })
+  await again.tick()
+  await again.ask('threads.mine', { teamId: 'T1' })
+  await again.settle()
+  const c = await again.ask('threads.mine', { teamId: 'T1', kept: true })
+  assert.equal(c.threads[0].last?.text, 'newest')
   slackState.replies = null
 })
 

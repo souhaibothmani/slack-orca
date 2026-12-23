@@ -206,7 +206,7 @@ const answers = {
     window.__threadsAsked = (window.__threadsAsked || 0) + 1
     if (teamId !== 'T1') return { threads: [], users: [] }
     const root = history.C2[5]
-    const list = { threads: [{ channel: 'C2', channelName: 'web-dev', kind: 'channel', threadTs: root.ts, root, replyCount: 2, latestReply: ts(30), replyUsers: ['U2', 'U1'] }], users: [] }
+    const list = { threads: [{ channel: 'C2', channelName: 'web-dev', kind: 'channel', threadTs: root.ts, root, last: m(ts(30), 'U1', 'Merged, thanks!', { threadTs: root.ts }), replyCount: 2, latestReply: ts(30), replyUsers: ['U2', 'U1'] }], users: [] }
     if (!kept && (window.__threadsLoaded = (window.__threadsLoaded || 0) + 1) > 1) {
       setTimeout(() => window.orca.__emit('threads.changed', { teamId }), 300)
       return { ...list, stale: true }

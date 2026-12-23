@@ -338,6 +338,9 @@ export type ThreadItem = {
   kind: 'channel' | 'private' | 'dm' | 'group'
   threadTs: string
   root: SlackMessage
+  /** The newest reply, shown in the row; null when Slack did not give it, missing in a list kept
+   *  from before 0.27.0. Without it the row shows the root. */
+  last?: SlackMessage | null
   replyCount: number
   latestReply: string
   /** Who replied (up to 5), for the row's faces. */

@@ -2491,8 +2491,9 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   /**
    * Threads you are in. Slack's public API has no list of them: your newest messages and the
-   * messages naming you (2 searches) give the threads; each is asked once for its last reply
-   * (conversations.replies, at most 20, a few at a time). Kept a minute per workspace: opening the
+   * messages naming you (2 searches) give the threads; each is asked for its root and, when it
+   * has a reply not seen before, for that newest reply (conversations.replies: at most 20 threads,
+   * 2 calls each, a few at a time). Kept a minute per workspace: opening the
    * list again is free. The last whole list is also kept in storage: an older one answers at once
    * (`stale`) while a new one loads, and `threads.changed` says when it is ready.
    */
@@ -2564,6 +2565,9 @@ export default function activate(orca: OrcaWorkerApi): void {
     const mem = myThreads.get(teamId)
     const before = fresh ? null : mem && !mem.answer.partial ? mem : await storedThreads(teamId)
     const prior = new Map((before?.answer.threads ?? []).map((t) => [`${t.channel}:${t.threadTs}`, t]))
+    // Newest replies already fetched, also on a Refresh: one with the same ts is not asked again.
+    const known = before ?? mem ?? (await storedThreads(teamId))
+    const lastOf = new Map((known?.answer.threads ?? []).filter((t) => t.last).map((t) => [`${t.channel}:${t.threadTs}`, t]))
     const hits: SearchHit[] = []
     for (const [query, count] of [[`from:<@${selfId}>`, 50], [`<@${selfId}>`, 30]] as const) {
       const raw = await slack(key, 'search.messages', { query, sort: 'timestamp', sort_dir: 'desc', count, page: 1, highlight: false })
@@ -2584,12 +2588,14 @@ export default function activate(orca: OrcaWorkerApi): void {
     const threads: ThreadItem[] = []
     let slowed: Fail | null = null
     let next = 0
-    // Four at a time: about as fast as Slack allows conversations.replies, without a rate limit.
+    // Four at a time: Slack allows about 50 conversations.replies a minute; a newest reply already
+    // fetched is reused, so a list loaded again costs about one call per thread.
     const one = async () => {
       while (!slowed && next < asked.length) {
         const c = asked[next++]
         const was = prior.get(`${c.hit.channel}:${c.root}`)
-        if (before && unchangedSince(teamId, was, before.at)) {
+        // A thread kept without its newest reply (a list from before 0.27.0) is asked again.
+        if (before && was?.last && unchangedSince(teamId, was, before.at)) {
           threads.push(was!)
           continue
         }
@@ -2598,14 +2604,30 @@ export default function activate(orca: OrcaWorkerApi): void {
           const root = (raw.messages as Raw[] | undefined)?.[0]
           const count = Number(root?.reply_count ?? 0)
           if (!root || !count) continue
+          const latestReply = String(root.latest_reply ?? root.ts)
+          // The newest reply too, for the row: one more call, as the jump to a reply does.
+          const reuse = lastOf.get(`${c.hit.channel}:${c.root}`)
+          let last: SlackMessage | null = reuse && reuse.latestReply === latestReply ? (reuse.last ?? null) : null
+          if (!last && latestReply !== c.root) {
+            try {
+              const got = await slack(key, 'conversations.replies', { channel: c.hit.channel, ts: c.root, oldest: latestReply, latest: latestReply, inclusive: true, limit: 2 })
+              const m = (got.messages as Raw[] | undefined)?.find((x) => String(x.ts) === latestReply)
+              if (m) last = toMessage(m, selfId)
+            } catch (error) {
+              // The row shows the root instead. Slack asking to slow down stops the list after this one.
+              const code = (error as Fail).code
+              if (code === 'rate_limited' || code === 'unavailable' || code === 'not_permitted') slowed = error as Fail
+            }
+          }
           threads.push({
             channel: c.hit.channel,
             channelName: c.hit.channelName,
             kind: c.hit.kind,
             threadTs: c.root,
             root: toMessage(root, selfId),
+            last,
             replyCount: count,
-            latestReply: String(root.latest_reply ?? root.ts),
+            latestReply,
             replyUsers: (Array.isArray(root.reply_users) ? root.reply_users : []).filter(isId).slice(0, 5)
           })
         } catch (error) {
@@ -2627,7 +2649,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     // A part of the list is not the list: said, not kept (an empty one would read "no threads").
     if (slowed && !threads.length) throw slowed
     threads.sort((a, b) => cmpTs(b.latestReply, a.latestReply))
-    const people = threads.map((t) => ({ user: t.root.user, text: `${t.root.text} ${t.replyUsers.map((u) => `<@${u}>`).join(' ')}${t.kind === 'dm' && /^[UW][A-Z0-9]+$/.test(t.channelName) ? ` <@${t.channelName}>` : ''}` }))
+    const people = threads.map((t) => ({ user: t.root.user, text: `${t.root.text} ${t.last ? `${t.last.user ? `<@${t.last.user}> ` : ''}${t.last.text}` : ''} ${t.replyUsers.map((u) => `<@${u}>`).join(' ')}${t.kind === 'dm' && /^[UW][A-Z0-9]+$/.test(t.channelName) ? ` <@${t.channelName}>` : ''}` }))
     const answer: ThreadsAnswer = { threads, users: await missingUsers(teamId, key, people as unknown as SlackMessage[]), ...(slowed ? { partial: true } : {}) }
     if ((generation.get(teamId) ?? 0) === gen) {
       // A part is kept only for the panel that asks after threads.changed: the next open asks again.
